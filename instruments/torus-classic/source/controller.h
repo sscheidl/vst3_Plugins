@@ -69,6 +69,9 @@ class Controller : public Steinberg::Vst::EditController, public Steinberg::Vst:
 
     std::vector<OpenEditor> editors_;
     bool tune_free_ = false; // mirrors kParamTuneFree for Tune's text
+    // Mirror the sync switches of LFO 1, LFO 2 and sample & hold for the text
+    // of their rates.
+    bool sync_[kLfoCount + 1] = {};
     EditorSettings editor_; // window size and keyboard, saved with the project
 };
 

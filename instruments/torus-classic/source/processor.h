@@ -17,7 +17,8 @@
 namespace torus_classic {
 
 // Audio side of the plug-in (layer 4): MIDI notes and parameter changes in,
-// dry stereo audio out; the screen keyboard's notes also out as MIDI. Owns one engine and one streaming adapter.
+// dry stereo audio out; the screen keyboard's notes also out as MIDI. Owns
+// one engine, the bridge with the modulation in it, and one streaming adapter.
 //
 // Threads. The engine and the adapter are touched by process() and, while the
 // host is not processing, by setupProcessing() and setActive(). Everything
@@ -71,6 +72,32 @@ class Processor : public Steinberg::Vst::AudioEffect {
     // For tests.
     const StreamAdapter& Adapter() const { return adapter_; }
     const DryEngine& Engine() const { return engine_; }
+    const EngineBridge& Bridge() const { return bridge_; }
+    bool GateHeld() const { return gate_sent_; }
+
+    // The host's song position may differ this much, in seconds, from where
+    // the modulation believes the song to be before it is told again: above
+    // what a host's own rounding brings, so that a steady song never triggers
+    // it. A jump the host's sample count shows is told whatever its size.
+    static constexpr double kSongResyncSeconds = 0.001;
+    // The sample count of a steady song may be off by this much, where a host
+    // derives it from musical time.
+    static constexpr Steinberg::int64 kSongJumpSamples = 1;
+    // While the sample count runs on and the tempo stays, the song cannot
+    // leave the modulation's own count: a difference up to this much, in
+    // quarter notes, is taken for a position the host rounds coarsely (a tick
+    // of the MIDI clock is 1/24). Only one that has kept to its side for this
+    // long, in seconds and in blocks, is a drift and is made good.
+    static constexpr double kSongCoarseBeats = 0.05;
+    static constexpr double kSongDriftSeconds = 1.0;
+    static constexpr int kSongDriftBlocks = 64;
+    // Notes with a number of their own that can be held at once; beyond
+    // that, those of one channel and pitch count as one, the last struck.
+    static constexpr std::size_t kNumberedNotes = 256;
+    // How often the window hears what a modulated knob sounds like, and by
+    // how much the value has to have moved.
+    static constexpr double kMeterSeconds = 0.03;
+    static constexpr float kMeterStep = 0.002f;
 
   private:
     using Clock = std::chrono::steady_clock;
@@ -95,6 +122,22 @@ class Processor : public Steinberg::Vst::AudioEffect {
     // Whether the given strike of a key, and every one before, has been let go.
     bool Released(std::size_t key, std::uint32_t strike) const;
     void ReadEvents(Steinberg::Vst::IEventList& events, Steinberg::int32 num_samples);
+    // Tempo and song position for the modulation, at the start of the block.
+    void ReadTransport(const Steinberg::Vst::ProcessContext* context,
+                       Steinberg::int32 num_samples);
+    // Whether a position `off` quarter notes from the modulation's own count
+    // has been a drift for long enough; `make_good` is then what it has been
+    // off by at the least. For a song whose sample count and tempo are steady.
+    bool SongDrifted(double off, double tolerance, Steinberg::int32 num_samples,
+                     double& make_good);
+    // A MIDI note begins or ends, for the envelope's gate. EndNote is false
+    // if no such note is held.
+    void HoldNote(Steinberg::int32 id, Steinberg::int32 channel, Steinberg::int32 pitch);
+    bool EndNote(Steinberg::int32 id, Steinberg::int32 channel, Steinberg::int32 pitch);
+    // Tells the modulation whether any key is held, if that changed.
+    void UpdateGate(Steinberg::int32 offset);
+    // The values of the modulated knobs to the window, now and then.
+    void WriteMeters(Steinberg::Vst::ProcessData& data);
     void Render(Steinberg::Vst::ProcessData& data);
 
     DryEngine engine_;
@@ -102,7 +145,7 @@ class Processor : public Steinberg::Vst::AudioEffect {
     StreamAdapter adapter_{bridge_};
     std::atomic<Steinberg::uint32> latency_{0};
 
-    // The normalized values of the parameters 100..111 and the hand-over of
+    // The normalized values of the parameters 100..147 and the hand-over of
     // loaded states, see parameter_state.h.
     ParameterState state_;
 
@@ -122,6 +165,47 @@ class Processor : public Steinberg::Vst::AudioEffect {
     std::array<std::uint32_t, 128> sent_strike_{};
     std::bitset<128> release_due_;
     bool release_held_keys_ = false;
+
+    // For the modulation's envelope: the keys that are down. MIDI notes the
+    // host numbers (noteId) one by one, in the order they were struck, so two
+    // of the same pitch are two; those without a number by channel and pitch.
+    // Screen keys by pitch, with the strike that pressed them (see
+    // Released()). Owned by the audio thread.
+    struct NumberedNote {
+        Steinberg::int32 id = -1;
+        std::uint16_t key = 0; // channel * 128 + pitch
+    };
+    std::array<NumberedNote, kNumberedNotes> numbered_held_{};
+    std::size_t numbered_count_ = 0;
+    // Numbered notes beyond that room: per channel and pitch the number of
+    // the last one struck, -1 for none. A note is in one of the two, never in
+    // both, so its release always finds the one place it is held in.
+    std::array<Steinberg::int32, 16 * 128> overflow_id_{};
+    std::size_t overflow_count_ = 0;
+    std::bitset<16 * 128> midi_held_;
+    std::bitset<128> screen_held_;
+    std::array<std::uint32_t, 128> screen_strike_{};
+    bool gate_sent_ = false;
+    // What the modulation was told about the song last, and where it now
+    // believes the song to be.
+    double tempo_sent_ = kModDefaultTempo;
+    bool playing_sent_ = false;
+    double song_clock_ = 0.0;
+    // The host's sample count as it has to be at the next block. The count
+    // and the position at the start of the last block with samples, and that
+    // block's length.
+    Steinberg::int64 song_samples_ = 0;
+    Steinberg::int64 block_count_ = 0;
+    double block_position_ = 0.0;
+    Steinberg::int32 block_samples_ = 0;
+    // A difference under observation, see SongDrifted(): its smallest value
+    // so far, and for how long.
+    double drift_least_ = 0.0;
+    Steinberg::int64 drift_samples_ = 0;
+    int drift_blocks_ = 0;
+    // What the window was told last, and the samples until it is told again.
+    std::array<float, kMeterCount> meter_sent_{};
+    Steinberg::int64 meter_wait_ = 0;
 
     // process() renders through these in pieces, then converts to the host's
     // sample format.

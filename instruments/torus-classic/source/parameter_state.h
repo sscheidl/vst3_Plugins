@@ -1,4 +1,4 @@
-// The normalized values of the nine parameters, shared between the audio
+// The normalized values of the parameters, shared between the audio
 // thread and everybody else, so that both always see a complete state.
 //
 // Two things write parameter values: a loaded state (setState, from the
@@ -47,15 +47,17 @@ class ParameterState {
 
     // --- Any thread but the audio thread -----------------------------------
 
-    // A state was loaded: the saved values (in the order of kSavedIndex),
-    // the pitch wheel back in its centre. Becomes the current state at once and waits for the audio
-    // thread to take it.
+    // A state was loaded: the saved values (in the order of kSavedIndex);
+    // what a project does not store (the pitch wheel, the mod wheel, the
+    // aftertouch) back at rest. Becomes the current state at once and waits
+    // for the audio thread to take it.
     void Load(const std::array<double, kSavedParamCount>& saved) {
         const std::lock_guard<std::mutex> lock(mutex_);
+        for(int i = 0; i < kParamCount; ++i)
+            base_[static_cast<std::size_t>(i)] = kDefaults[static_cast<std::size_t>(i)];
         for(int i = 0; i < kSavedParamCount; ++i)
             base_[static_cast<std::size_t>(kSavedIndex[static_cast<std::size_t>(i)])] =
                 saved[static_cast<std::size_t>(i)];
-        base_[kParamPitchBend - kFirstParam] = kDefaultPitchBend;
         ++generation_;
         Loaded loaded;
         loaded.values = base_;

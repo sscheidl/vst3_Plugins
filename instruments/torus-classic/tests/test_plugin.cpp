@@ -14,6 +14,7 @@
 #include "reference_api.h"
 #include "value_text.h"
 #include "view_layout.h"
+#include "widgets.h"
 
 #include "public.sdk/source/common/memorystream.h"
 #include "public.sdk/source/vst/hosting/eventlist.h"
@@ -25,6 +26,7 @@
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 #include "vstgui/lib/cframe.h"
 #include "vstgui/lib/controls/cknob.h"
+#include "vstgui/lib/events.h"
 
 #include <windows.h>
 #include <xmmintrin.h>
@@ -53,7 +55,7 @@ using torus_classic_reference::FirmwareSynth;
 
 // In a plug-in the SDK's DLL entry point defines this handle and calls
 // InitModule(). The test links the plug-in's classes into an executable, so it
-// has to provide both itself (see TestEditorInWindow).
+// has to provide both itself (see main).
 void* moduleHandle = nullptr;
 bool InitModule();
 bool DeinitModule();
@@ -73,11 +75,22 @@ struct Ev {
     Kind kind;
     int a;        // pitch or parameter id
     double value; // velocity (0..1) or normalized value
+    int id = -1;  // a note's own number; -1 for none
 };
 using HostScore = std::vector<Ev>;
 
 Ev NoteOn(std::int64_t sample, int pitch, int velocity) {
     return {sample, Ev::kNoteOn, pitch, velocity / 127.0};
+}
+Ev NoteOff(std::int64_t sample, int pitch) {
+    return {sample, Ev::kNoteOff, pitch, 0.5};
+}
+// The same with a number of the note's own.
+Ev NoteOnAs(std::int64_t sample, int pitch, int velocity, int id) {
+    return {sample, Ev::kNoteOn, pitch, velocity / 127.0, id};
+}
+Ev NoteOffAs(std::int64_t sample, int pitch, int id) {
+    return {sample, Ev::kNoteOff, pitch, 0.5, id};
 }
 Ev Param(std::int64_t sample, ParamID id, double value) {
     return {sample, Ev::kParam, static_cast<int>(id), value};
@@ -88,6 +101,63 @@ struct HostConfig {
     int max_block = 2048;
     bool double_precision = false;
     int32 mode = kRealtime;
+};
+
+// Where the processor writes what the window should hear: a host's output
+// parameter changes. It asks for no memory while the processor writes, so
+// the allocation count around process() stays the plug-in's own.
+class OutputQueue : public IParamValueQueue {
+  public:
+    ParamID id = 0;
+    int32 points = 0, offset = 0;
+    ParamValue value = 0.0;
+
+    ParamID PLUGIN_API getParameterId() override { return id; }
+    int32 PLUGIN_API getPointCount() override { return points; }
+    tresult PLUGIN_API getPoint(int32 index, int32& sample_offset, ParamValue& v) override {
+        if(index != 0 || points == 0)
+            return kResultFalse;
+        sample_offset = offset;
+        v = value;
+        return kResultOk;
+    }
+    tresult PLUGIN_API addPoint(int32 sample_offset, ParamValue v, int32& index) override {
+        offset = sample_offset;
+        value = v;
+        points = 1;
+        index = 0;
+        return kResultOk;
+    }
+    tresult PLUGIN_API queryInterface(const TUID, void**) override { return kNoInterface; }
+    uint32 PLUGIN_API addRef() override { return 1; }
+    uint32 PLUGIN_API release() override { return 1; }
+};
+
+class OutputChanges : public IParameterChanges {
+  public:
+    std::array<OutputQueue, 16> queues;
+    int32 used = 0;
+
+    int32 PLUGIN_API getParameterCount() override { return used; }
+    IParamValueQueue* PLUGIN_API getParameterData(int32 index) override {
+        return index >= 0 && index < used ? &queues[static_cast<std::size_t>(index)] : nullptr;
+    }
+    IParamValueQueue* PLUGIN_API addParameterData(const ParamID& id, int32& index) override {
+        for(int32 i = 0; i < used; ++i)
+            if(queues[static_cast<std::size_t>(i)].id == id) {
+                index = i;
+                return &queues[static_cast<std::size_t>(i)];
+            }
+        if(used >= static_cast<int32>(queues.size()))
+            return nullptr;
+        index = used++;
+        queues[static_cast<std::size_t>(index)] = OutputQueue();
+        queues[static_cast<std::size_t>(index)].id = id;
+        return &queues[static_cast<std::size_t>(index)];
+    }
+    tresult PLUGIN_API queryInterface(const TUID, void**) override { return kNoInterface; }
+    uint32 PLUGIN_API addRef() override { return 1; }
+    uint32 PLUGIN_API release() override { return 1; }
 };
 
 class PluginHost {
@@ -121,6 +191,42 @@ class PluginHost {
         data_.processMode = config_.mode;
         data_.inputEvents = &events_;
         data_.inputParameterChanges = &changes_;
+        data_.outputParameterChanges = &output_;
+        // What the plug-in asks for of the song: it gets no more than that.
+        const FUnknownPtr<IProcessContextRequirements> asks(processor->unknownCast());
+        CHECK(asks);
+        requirements_ = asks->getProcessContextRequirements();
+    }
+
+    // The host's song from now on: its tempo, whether it plays, and where it
+    // stands (in quarter notes) at the current sample. A playing song moves
+    // on with the samples.
+    // `seek` is false where the position differs because the tempo moved
+    // within the last block: the sample count then runs on.
+    void SetTransport(bool playing, double tempo, double quarter_notes, bool seek = true) {
+        // The sample count jumps with the position, not with the tempo.
+        if(seek)
+            song_samples_ += std::llround((quarter_notes - SongPosition()) * 60.0
+                                          / (tempo > 0.0 ? tempo : 120.0) * config_.rate);
+        transport_ = true;
+        playing_ = playing;
+        tempo_ = tempo;
+        song_start_ = quarter_notes;
+        song_start_sample_ = position;
+    }
+    // A host that tells nothing about its song.
+    void NoTransport() { transport_ = false; }
+    // A host whose sample count always reads 0.
+    void NoSampleCount() { sample_count_ = false; }
+    // A host that rounds the position down to a multiple of this.
+    void RoundPosition(double quarter_notes) { position_grid_ = quarter_notes; }
+    // A host that names another tempo than the song has.
+    void NameTempo(double tempo) { named_tempo_ = tempo; }
+    double SongPosition() const {
+        return playing_ ? song_start_
+                              + static_cast<double>(position - song_start_sample_) * tempo_
+                                    / (60.0 * config_.rate)
+                        : song_start_;
     }
 
     void AddScore(const HostScore& more) { score_.insert(score_.end(), more.begin(), more.end()); }
@@ -147,20 +253,47 @@ class PluginHost {
                     event.type = Event::kNoteOnEvent;
                     event.noteOn.pitch = static_cast<int16>(ev.a);
                     event.noteOn.velocity = static_cast<float>(ev.value);
+                    event.noteOn.noteId = ev.id;
                 } else {
                     event.type = Event::kNoteOffEvent;
                     event.noteOff.pitch = static_cast<int16>(ev.a);
                     event.noteOff.velocity = static_cast<float>(ev.value);
+                    event.noteOff.noteId = ev.id;
                 }
                 CHECK(events_.addEvent(event) == kResultOk);
             }
         }
         data_.numSamples = frames;
         data_.outputs[0].silenceFlags = 0;
+        context_ = {};
+        if(transport_) {
+            context_.sampleRate = config_.rate;
+            context_.projectTimeSamples = sample_count_ ? song_samples_ : 0;
+            if(requirements_ & IProcessContextRequirements::kNeedTempo) {
+                context_.state |= ProcessContext::kTempoValid;
+                context_.tempo = named_tempo_ > 0.0 ? named_tempo_ : tempo_;
+            }
+            if(requirements_ & IProcessContextRequirements::kNeedProjectTimeMusic) {
+                context_.state |= ProcessContext::kProjectTimeMusicValid;
+                context_.projectTimeMusic =
+                    position_grid_ > 0.0
+                        ? std::floor(SongPosition() / position_grid_ + 1e-9) * position_grid_
+                        : SongPosition();
+            }
+            if(playing_ && (requirements_ & IProcessContextRequirements::kNeedTransportState))
+                context_.state |= ProcessContext::kPlaying;
+        }
+        data_.processContext = transport_ ? &context_ : nullptr;
+        output_.used = 0;
         {
             const AllocationProbe probe; // only the plug-in's own work
             CHECK(processor->process(data_) == kResultOk);
             allocations += probe.Count();
+        }
+        for(int32 i = 0; i < output_.used; ++i) {
+            const OutputQueue& queue = output_.queues[static_cast<std::size_t>(i)];
+            CHECK(queue.points == 1 && queue.offset >= 0 && queue.offset < std::max(frames, 1));
+            meters.push_back({queue.id, queue.value});
         }
         bool silent = true;
         for(int i = 0; i < frames; ++i) {
@@ -178,6 +311,8 @@ class PluginHost {
         if(frames > 0)
             CHECK((data_.outputs[0].silenceFlags == 3) == silent); // the flags tell the truth
         position += frames;
+        if(playing_)
+            song_samples_ += frames;
     }
 
     template <typename NextBlock>
@@ -203,6 +338,8 @@ class PluginHost {
 
     IPtr<Processor> processor;
     std::vector<float> left, right;
+    // What the processor told the window: parameter and value, in order.
+    std::vector<std::pair<ParamID, double>> meters;
     std::int64_t position = 0;
     std::uint64_t allocations = 0;
 
@@ -213,6 +350,14 @@ class PluginHost {
     HostProcessData data_;
     EventList events_;
     ParameterChanges changes_;
+    OutputChanges output_;
+    ProcessContext context_{};
+    bool transport_ = false, playing_ = false;
+    double tempo_ = 120.0, song_start_ = 0.0;
+    std::int64_t song_start_sample_ = 0, song_samples_ = 0;
+    bool sample_count_ = true;
+    double position_grid_ = 0.0, named_tempo_ = 0.0;
+    uint32 requirements_ = 0;
 };
 
 struct VaryingBlocks {
@@ -770,12 +915,29 @@ std::vector<char> MakeState(int32 version, const std::vector<double>& values) {
 // The parameter values between the threads, step by step: the orderings a
 // test cannot force on real threads (review finding TC-R01 and the
 // setActive path).
+// A whole state of the current version: the eleven values up to 0.3.x (as
+// far as given, else as the instrument starts), then the modulation's
+// settings as listed and the others as they start.
+std::vector<double> WithModulation(
+    std::vector<double> values,
+    std::initializer_list<std::pair<unsigned, double>> settings = {}) {
+    for(std::size_t i = values.size(); i < static_cast<std::size_t>(kSavedParamCount); ++i)
+        values.push_back(kDefaults[static_cast<std::size_t>(kSavedIndex[i])]);
+    for(const auto& [setting, value] : settings)
+        values[static_cast<std::size_t>(kSavedModFirst) + setting] = value;
+    return values;
+}
+
 void TestParameterState() {
+    // What a project does not store is back at rest after a load: the pitch
+    // wheel in its centre, the mod wheel and the aftertouch at 0.
     const auto is = [](const ParameterState::Values& values, double all, double bend) {
         for(const int index : kSavedIndex)
             if(values[static_cast<std::size_t>(index)] != all)
                 return false;
-        return values[kParamPitchBend - kFirstParam] == bend;
+        return values[kParamPitchBend - kFirstParam] == bend
+               && values[kParamModWheel - kFirstParam] == kDefaultModWheel
+               && values[kParamAftertouch - kFirstParam] == kDefaultAftertouch;
     };
     const auto saved = [](double value) {
         std::array<double, kSavedParamCount> values;
@@ -792,7 +954,9 @@ void TestParameterState() {
     // Automation before any state was loaded counts.
     state.Write(3, 0.25);
     state.Write(8, 0.9);
+    state.Write(kParamModWheel - kFirstParam, 0.6);
     CHECK(state.Current()[3] == 0.25 && state.Current()[8] == 0.9 && state.Current()[0] == 0.5);
+    CHECK(state.Current()[kParamModWheel - kFirstParam] == 0.6);
 
     // A loaded state replaces everything at once, at once: the automation
     // before it is history, the pitch wheel is back in its centre.
@@ -1200,17 +1364,30 @@ void TestState() {
     for(const int index : kSavedIndex)
         defaults.push_back(kDefaults[index]);
     CHECK(SavedState(processor) == MakeState(kStateVersion, defaults));
-    CHECK(SavedState(processor).size() == 4 + 8 * kSavedParamCount && kSavedParamCount == 11);
-    CHECK(kStateVersion == 3 && processor.Engine().Polyphony() == 4);
+    CHECK(SavedState(processor).size() == 4 + 8 * kSavedParamCount && kSavedParamCount == 45);
+    CHECK(kStateVersion == 4 && processor.Engine().Polyphony() == 4);
+    CHECK(kSavedModFirst == 11 && kSavedParamCount == kSavedModFirst + kModParamCount);
 
     // A valid state is taken over; the model and the number of voices land
-    // on their steps.
-    // (Tune .. Volume, then the filter, the free-tuning switch, the voices.)
-    const std::vector<double> values = {0.1, 0.2, 0.3, 0.4, 0.55, 0.6, 0.5, 0.7, 0.9, 1.0, 0.6};
+    // on their steps, and so do the modulation's lists and switches.
+    // (Tune .. Volume, then the filter, the free-tuning switch, the voices;
+    // then the modulation: here a shape, a switch and a knob's input.)
+    const std::vector<double> values =
+        WithModulation({0.1, 0.2, 0.3, 0.4, 0.55, 0.6, 0.5, 0.7, 0.9, 1.0, 0.6},
+                       {{kModLfo1Shape, 0.4},
+                        {kModLfo1Rate, 0.8},
+                        {kModLfo2Sync, 0.7},
+                        {kModEnvDecay, 0.33},
+                        {ModTargetSource(kModTargetPosition), 0.2},
+                        {ModTargetDepth(kModTargetPosition), 0.5}}); // none: the knobs stay
     CHECK(LoadState(processor, MakeState(kStateVersion, values)) == kResultOk);
     std::vector<double> stored = values;
     stored[6] = ModelNormalized(ModelIndex(0.5)); // 0.5 falls on model 3 = 0.6
     stored[10] = PolyphonyNormalized(1);          // 0.6 falls on the second choice = 0.5
+    stored[kSavedModFirst + kModLfo1Shape] = ModStepNormalized(1, 3); // Triangle
+    stored[kSavedModFirst + kModLfo2Sync] = 1.0;
+    stored[kSavedModFirst + ModTargetSource(kModTargetPosition)] =
+        ModStepNormalized(1, kModSourceCount - 1); // 0.2 of nine sources: LFO 1
     CHECK(SavedState(processor) == MakeState(kStateVersion, stored));
     host.Run(480);
     CHECK(processor.Engine().Model() == 3);
@@ -1226,9 +1403,9 @@ void TestState() {
         PluginHost old({48000.0, 2048, false, kRealtime});
         const std::vector<double> v1 = {0.1, 0.2, 0.3, 0.4, 0.55, 0.6, 0.5, 0.7};
         CHECK(LoadState(*old.processor, MakeState(1, v1)) == kResultOk);
-        const std::vector<double> as_now = {0.1, 0.2, 0.3, 1.0 - 0.4, 0.55, 0.6,
-                                            ModelNormalized(3), 0.7, kDefaultFilter, 1.0,
-                                            kDefaultPolyphony};
+        const std::vector<double> as_now =
+            WithModulation({0.1, 0.2, 0.3, 1.0 - 0.4, 0.55, 0.6, ModelNormalized(3), 0.7,
+                            kDefaultFilter, 1.0, kDefaultPolyphony});
         CHECK(SavedState(*old.processor) == MakeState(kStateVersion, as_now));
         old.Run(480);
         CHECK(old.processor->Engine().Polyphony() == 4);
@@ -1239,7 +1416,8 @@ void TestState() {
         std::vector<double> on_semitone = v1;
         on_semitone[0] = 0.75; // +12
         CHECK(LoadState(*old.processor, MakeState(1, on_semitone)) == kResultOk);
-        CHECK(SavedState(*old.processor)[4 + 8 * 9] == 0 && SavedState(*old.processor).size() == 92);
+        CHECK(SavedState(*old.processor)[4 + 8 * 9] == 0
+              && SavedState(*old.processor).size() == 4 + 8 * kSavedParamCount);
         double free_value = 1.0;
         const auto saved = SavedState(*old.processor);
         std::memcpy(&free_value, saved.data() + 4 + 8 * 9, sizeof(free_value));
@@ -1262,6 +1440,7 @@ void TestState() {
         CHECK(LoadState(*old.processor, MakeState(2, v2)) == kResultOk);
         std::vector<double> as_now = v2;
         as_now.push_back(kDefaultPolyphony);
+        as_now = WithModulation(as_now);
         CHECK(SavedState(*old.processor) == MakeState(kStateVersion, as_now));
         old.Run(480);
         CHECK(old.processor->Engine().Polyphony() == 4);
@@ -1281,6 +1460,45 @@ void TestState() {
             broken[index] = 1.5;
             CHECK(LoadState(*old.processor, MakeState(2, broken)) != kResultOk);
         }
+        CHECK(SavedState(*old.processor) == saved);
+    }
+
+    // A state of version 3, as 0.3.x saved it, loads unchanged and without
+    // modulation: it has no place for one. A modulation that was set up
+    // before is gone with it.
+    {
+        PluginHost old({48000.0, 2048, false, kRealtime});
+        CHECK(LoadState(*old.processor,
+                        MakeState(kStateVersion,
+                                  WithModulation({}, {{ModTargetSource(kModTargetStructure),
+                                                       ModStepNormalized(1, kModSourceCount - 1)},
+                                                      {ModTargetDepth(kModTargetStructure), 1.0}})))
+              == kResultOk);
+        old.Run(480);
+        CHECK(old.processor->Bridge().Modulated(kModTargetStructure));
+        const std::vector<double> v3 = {0.1, 0.2, 0.3, 0.4, 0.55, 0.6, 0.6, 0.7, 0.9, 1.0, 0.5};
+        CHECK(v3.size() == static_cast<std::size_t>(kStateV3Values));
+        CHECK(LoadState(*old.processor, MakeState(3, v3)) == kResultOk);
+        CHECK(SavedState(*old.processor) == MakeState(kStateVersion, WithModulation(v3)));
+        old.Run(480);
+        CHECK(!old.processor->Bridge().Mod().AnyActive());
+        CHECK(!old.processor->Bridge().Modulated(kModTargetStructure));
+        CHECK(old.processor->Engine().Polyphony() == 8);
+        CHECK(old.processor->Engine().ControlValue(Control::Structure) == 0.2f);
+        const auto saved = SavedState(*old.processor);
+        const auto whole = MakeState(3, v3);
+        for(std::size_t length = 0; length < whole.size(); ++length)
+            CHECK(LoadState(*old.processor,
+                            std::vector<char>(whole.begin(),
+                                              whole.begin() + static_cast<std::ptrdiff_t>(length)))
+                  != kResultOk);
+        for(std::size_t index = 0; index < v3.size(); ++index) {
+            std::vector<double> broken = v3;
+            broken[index] = -0.5;
+            CHECK(LoadState(*old.processor, MakeState(3, broken)) != kResultOk);
+        }
+        // Eleven values under the number of version 4 are a state cut short.
+        CHECK(LoadState(*old.processor, MakeState(kStateVersion, v3)) != kResultOk);
         CHECK(SavedState(*old.processor) == saved);
     }
 
@@ -1327,7 +1545,8 @@ void TestState() {
     host.Process(64);
     CHECK(processor.Adapter().PendingEvents() == 1);
     CHECK(SendNote(processor, 79) == kResultOk); // a screen key struck before the load
-    const std::vector<double> next = {0.5, 0.9, 0.1, 0.6, 0.2, 1.0, 1.0, 0.5, 1.0, 0.0, 1.0};
+    const std::vector<double> next =
+        WithModulation({0.5, 0.9, 0.1, 0.6, 0.2, 1.0, 1.0, 0.5, 1.0, 0.0, 1.0});
     CHECK(LoadState(processor, MakeState(kStateVersion, next)) == kResultOk);
     CHECK(SavedState(processor) == MakeState(kStateVersion, next)); // at once
     CHECK(SendNote(processor, 72) == kResultOk); // and one struck after it
@@ -1369,7 +1588,10 @@ void TestState() {
     // returns the state that was just loaded, whatever the audio thread does.
     {
         PluginHost live({48000.0, 2048, false, kRealtime});
-        const std::vector<double> low(kSavedParamCount, 0.1), high(kSavedParamCount, 0.9);
+        // The modulation stays at rest in both: the check below reads the
+        // knobs' own values from the engine.
+        const std::vector<double> low = WithModulation(std::vector<double>(kStateV3Values, 0.1)),
+                                  high = WithModulation(std::vector<double>(kStateV3Values, 0.9));
         std::atomic<bool> stop{false};
         std::atomic<int> loads{0};
         std::thread loader([&] {
@@ -1458,8 +1680,8 @@ void TestState() {
         stop.store(true);
         loader.join();
         CHECK(loads.load() > 0 && live.allocations == 0);
-        const std::vector<double> final_state = {0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.2, 0.9, 1.0, 1.0,
-                                                 0.5};
+        const std::vector<double> final_state =
+            WithModulation({0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.2, 0.9, 1.0, 1.0, 0.5});
         CHECK(LoadState(*live.processor, MakeState(kStateVersion, final_state)) == kResultOk);
         live.Process(64);
         CHECK(live.processor->Engine().ControlValue(Control::Structure) == 0.4f);
@@ -1468,7 +1690,7 @@ void TestState() {
         std::printf("  %d states loaded from a second thread during %lld samples of audio\n",
                     loads.load(), static_cast<long long>(live.position));
     }
-    std::printf("state: version 3 and eleven values, versions 1 and 2 converted; damaged states refused whole; loading "
+    std::printf("state: version 4 and 45 values, versions 1 to 3 converted; damaged states refused whole; loading "
                 "restarts the sound with the new values and a centred pitch wheel\n");
 }
 
@@ -1547,6 +1769,862 @@ void TestPolyphony() {
                 "once with sixteen voices; going back to four keeps the first bank ringing\n");
 }
 
+// --- The modulation -----------------------------------------------------------
+
+double SourceValue(ModSource source) {
+    return ModStepNormalized(static_cast<int>(source), kModSourceCount - 1);
+}
+
+// The parameter changes that give a knob its input: a source and a depth
+// (-1..+1).
+HostScore Route(std::int64_t at, int target, ModSource source, double depth) {
+    return {Param(at, ModSourceParam(target), SourceValue(source)),
+            Param(at, ModDepthParam(target), ModDepthNormalized(depth))};
+}
+
+void SortScore(HostScore& score) {
+    std::stable_sort(score.begin(), score.end(),
+                     [](const Ev& a, const Ev& b) { return a.sample < b.sample; });
+}
+
+// A performance with every source at work: all five knobs listen, the mixer
+// multiplies an LFO by the wheel, an LFO's rate follows the aftertouch;
+// switches, shapes and inputs change on the way, keys are let go.
+HostScore ModulatedPerformance(double rate, std::int64_t total, std::uint32_t seed) {
+    HostScore score = Performance(rate, total, seed);
+    const auto add = [&score](const HostScore& more) {
+        score.insert(score.end(), more.begin(), more.end());
+    };
+    const auto set = [&score](std::int64_t at, unsigned setting, double value) {
+        score.push_back(Param(at, ModParam(setting), value));
+    };
+    add(Route(0, kModTargetBrightness, ModSource::Lfo1, 0.6));
+    add(Route(0, kModTargetStructure, ModSource::Envelope, -0.5));
+    add(Route(0, kModTargetPosition, ModSource::SampleHold, 0.8));
+    add(Route(0, kModTargetDamping, ModSource::Mix, 0.7));
+    add(Route(0, kModTargetTune, ModSource::Velocity, 0.5));
+    set(0, kModMixASource, SourceValue(ModSource::Lfo2));
+    set(0, kModMixADepth, ModDepthNormalized(1.0));
+    set(0, kModMixBSource, SourceValue(ModSource::Wheel));
+    set(0, kModMixBDepth, ModDepthNormalized(1.0));
+    set(0, kModMixMode, 1.0);
+    set(0, kModLfo1Rate, ModRateNormalized(7.0));
+    set(0, kModLfo2Rate, ModRateNormalized(3.0));
+    set(0, kModSampleHoldRate, ModRateNormalized(15.0));
+    set(0, kModLfo1RateSource, SourceValue(ModSource::Aftertouch));
+    set(0, kModLfo1RateDepth, ModDepthNormalized(0.5));
+    set(0, kModEnvDecay, ModTimeNormalized(0.05));
+    // The keys of the first notes are let go again, some more than once.
+    for(std::int64_t t : {0, 1, 11, 12, 13, 47, 48, 63, 64, 65, 332, 333, 334, 1023, 1024})
+        score.push_back(NoteOff(t + 1500 + 7 * (t % 5), 48 + static_cast<int>(t % 36)));
+    Lcg random(seed * 31 + 7);
+    for(std::int64_t t = 5; t < total;
+        t += 1 + static_cast<std::int64_t>(random.Below(700) * rate / 48000.0)) {
+        switch(random.Below(8)) {
+            case 0:
+            case 1: score.push_back(Param(t, kParamModWheel, random.Unit())); break;
+            case 2:
+            case 3: score.push_back(Param(t, kParamAftertouch, random.Unit())); break;
+            case 4: {
+                static constexpr unsigned kSwitches[] = {kModLfo1Sync,      kModLfo2Sync,
+                                                         kModLfo1Retrigger, kModLfo2Retrigger,
+                                                         kModSampleHoldSync, kModMixMode};
+                set(t, kSwitches[random.Below(6)], random.Below(2) ? 1.0 : 0.0);
+                break;
+            }
+            case 5: set(t, random.Below(2) ? kModLfo1Shape : kModLfo2Shape, random.Unit()); break;
+            case 6:
+                set(t, random.Below(static_cast<std::uint32_t>(kModParamCount)), random.Unit());
+                break;
+            default: score.push_back(NoteOff(t, static_cast<int>(random.Below(128)))); break;
+        }
+    }
+    SortScore(score);
+    return score;
+}
+
+// With no knob listening the instrument is the one of 0.3.1, sample for
+// sample, whatever the sources do; with one listening the result does not
+// depend on how the host cuts its blocks.
+void TestModulationSound() {
+    {
+        const std::int64_t total = 96000;
+        const HostScore plain = Performance(48000.0, total, 5);
+        HostScore busy = plain;
+        Lcg random(77);
+        for(std::int64_t t = 0; t < total; t += 1 + random.Below(500)) {
+            const unsigned setting = random.Below(static_cast<std::uint32_t>(kModParamCount));
+            // The first three knobs keep "no source" and get any depth; the
+            // other two get any source and keep the depth of none.
+            bool skip = false;
+            for(int target = 0; target < kModTargetCount; ++target)
+                skip = skip || setting == (target < 3 ? ModTargetSource(target)
+                                                      : ModTargetDepth(target));
+            if(!skip)
+                busy.push_back(Param(t, ModParam(setting), random.Unit()));
+            if(random.Below(3) == 0)
+                busy.push_back(
+                    Param(t, random.Below(2) ? kParamModWheel : kParamAftertouch, random.Unit()));
+            if(random.Below(5) == 0)
+                busy.push_back(NoteOff(t, 48 + static_cast<int>(random.Below(36))));
+        }
+        SortScore(busy);
+        PluginHost quiet({48000.0, 2048, false, kRealtime}, plain);
+        PluginHost moving({48000.0, 2048, false, kRealtime}, busy);
+        moving.SetTransport(true, 133.0, 17.25);
+        quiet.Run(total, VaryingBlocks());
+        moving.Run(total, VaryingBlocks());
+        CHECK(Energy(quiet.Stereo()) > 0.01);
+        CHECK(quiet.Stereo() == moving.Stereo());
+        const Modulation& mod = moving.processor->Bridge().Mod();
+        CHECK(!mod.AnyActive() && mod.Playing() && mod.Tempo() == 133.0);
+        CHECK(moving.meters.empty() && quiet.meters.empty());
+        CHECK(quiet.allocations == 0 && moving.allocations == 0);
+        std::printf("modulation at rest: %zu changes of its settings, wheel, aftertouch, keys "
+                    "and a playing song, but no knob with source and depth: the samples of the "
+                    "plain performance\n",
+                    busy.size() - plain.size());
+    }
+    for(const double rate : {48000.0, 44100.0, 96000.0}) {
+        const auto total = static_cast<std::int64_t>(rate);
+        const HostScore score = ModulatedPerformance(rate, total, 9);
+        const auto render = [&](auto next_block, bool with_song) {
+            PluginHost host({rate, 2048, false, kRealtime}, score);
+            if(with_song)
+                host.SetTransport(true, 126.5, 3.0);
+            host.Run(total, next_block);
+            CHECK(host.allocations == 0);
+            CHECK(host.processor->Bridge().Mod().AnyActive());
+            return host.Stereo();
+        };
+        const std::vector<float> reference = render([] { return 64; }, true);
+        CHECK(Energy(reference) > 0.01);
+        for(const int block : {1, 7, 12, 333, 2048})
+            CHECK(render([block] { return block; }, true) == reference);
+        CHECK(render(VaryingBlocks(), true) == reference);
+        // The song matters (two switches follow it), and so does the modulation.
+        const std::vector<float> without_song = render([] { return 64; }, false);
+        CHECK(without_song != reference);
+        CHECK(render(VaryingBlocks(), false) == without_song);
+        PluginHost plain({rate, 2048, false, kRealtime}, Performance(rate, total, 9));
+        plain.Run(total, 64);
+        CHECK(plain.Stereo() != without_song);
+        std::printf("  %g Hz: %zu events with every source at work; identical for blocks of 1, "
+                    "7, 12, 64, 333, 2048 and varying sizes, with and without a playing song\n",
+                    rate, score.size());
+    }
+    std::printf("modulation and block sizes: one absolute event list gives one result\n");
+}
+
+// What a knob's input does to the engine, by numbers.
+void TestModulationTargets() {
+    PluginHost host({48000.0, 2048, false, kRealtime});
+    const Processor& processor = *host.processor;
+    const DryEngine& engine = processor.Engine();
+    const EngineBridge& bridge = processor.Bridge();
+    const auto settle = [&] { host.Run(4800); }; // 100 ms: the 5 ms smoothing has landed
+    const auto close_to = [](float a, double b) { return std::fabs(static_cast<double>(a) - b) < 1e-6; };
+    const auto now = [&] { return host.position; };
+
+    // The wheel on Structure, +50 %: the knob's value plus half the wheel.
+    host.AddScore({Param(now(), kParamStructure, 0.3)});
+    host.AddScore(Route(now(), kModTargetStructure, ModSource::Wheel, 0.5));
+    settle();
+    CHECK(bridge.Mod().Active(kModTargetStructure) && bridge.Modulated(kModTargetStructure));
+    CHECK(engine.ControlValue(Control::Structure) == 0.3f); // the wheel is at rest
+    host.AddScore({Param(now(), kParamModWheel, 1.0)});
+    settle();
+    CHECK(close_to(engine.ControlValue(Control::Structure), 0.8));
+    CHECK(close_to(bridge.ModulatedValue(kModTargetStructure), 0.8));
+    host.AddScore({Param(now(), kParamModWheel, 0.5)});
+    settle();
+    CHECK(close_to(engine.ControlValue(Control::Structure), 0.55));
+    // The knob moves under its input: the sum follows.
+    host.AddScore({Param(now(), kParamStructure, 0.1)});
+    settle();
+    CHECK(close_to(engine.ControlValue(Control::Structure), 0.35));
+    // The sum stays within the knob's travel.
+    host.AddScore({Param(now(), kParamStructure, 0.9), Param(now(), kParamModWheel, 1.0)});
+    settle();
+    CHECK(engine.ControlValue(Control::Structure) == 1.0f);
+    host.AddScore(Route(now(), kModTargetStructure, ModSource::Wheel, -1.0));
+    settle();
+    CHECK(engine.ControlValue(Control::Structure) == 0.0f);
+    // No depth: the knob's own value again, exactly, and the engine is left alone.
+    host.AddScore({Param(now(), ModDepthParam(kModTargetStructure), 0.5)});
+    settle();
+    CHECK(!bridge.Modulated(kModTargetStructure) && !bridge.Mod().AnyActive());
+    CHECK(engine.ControlValue(Control::Structure) == 0.9f);
+    // The same with a depth but no source.
+    host.AddScore(Route(now(), kModTargetStructure, ModSource::Wheel, 0.25));
+    settle();
+    CHECK(close_to(engine.ControlValue(Control::Structure), 1.0) && bridge.Modulated(kModTargetStructure));
+    host.AddScore({Param(now(), ModSourceParam(kModTargetStructure), 0.0)});
+    settle();
+    CHECK(!bridge.Modulated(kModTargetStructure));
+    CHECK(engine.ControlValue(Control::Structure) == 0.9f);
+
+    // Damping in the parameter's sense: a positive depth damps more. The
+    // engine has it the other way round.
+    host.AddScore({Param(now(), kParamDamping, 0.4)});
+    host.AddScore(Route(now(), kModTargetDamping, ModSource::Wheel, 0.5));
+    settle();
+    CHECK(close_to(bridge.ModulatedValue(kModTargetDamping), 0.9));
+    CHECK(close_to(engine.ControlValue(Control::Damping), EngineDamping(0.9)));
+    host.AddScore(Route(now(), kModTargetDamping, ModSource::None, 0.5));
+    settle();
+    CHECK(engine.ControlValue(Control::Damping) == static_cast<float>(EngineDamping(0.4)));
+
+    // Tune: twelve semitones at 100 %. In semitones while the lock is closed:
+    // the sum is rounded. Free, it is not.
+    host.AddScore({Param(now(), kParamTune, TuneNormalized(-3.0)),
+                   Param(now(), kParamModWheel, 0.52)});
+    host.AddScore(Route(now(), kModTargetTune, ModSource::Wheel, 1.0));
+    settle();
+    CHECK(engine.ControlValue(Control::Tune) == static_cast<float>(TuneNormalized(3.0))); // -3 + 6.24
+    CHECK(close_to(bridge.ModulatedValue(kModTargetTune), TuneNormalized(3.0)));
+    host.AddScore({Param(now(), kParamTuneFree, 1.0)});
+    settle();
+    CHECK(close_to(engine.ControlValue(Control::Tune), TuneNormalized(-3.0 + 12.0 * 0.52)));
+    host.AddScore({Param(now(), kParamTuneFree, 0.0), Param(now(), kParamModWheel, 1.0)});
+    host.AddScore(Route(now(), kModTargetTune, ModSource::Wheel, -0.5));
+    settle();
+    CHECK(engine.ControlValue(Control::Tune) == static_cast<float>(TuneNormalized(-9.0)));
+    // The knob moves under its input, by a semitone that rounds away alone.
+    host.AddScore({Param(now(), kParamTune, TuneNormalized(-2.6))});
+    settle();
+    CHECK(engine.ControlValue(Control::Tune) == static_cast<float>(TuneNormalized(-9.0))); // -3 - 6
+    host.AddScore({Param(now(), ModSourceParam(kModTargetTune), 0.0)});
+    settle();
+    CHECK(engine.ControlValue(Control::Tune) == static_cast<float>(TuneNormalized(-3.0)));
+    CHECK(!bridge.Mod().AnyActive());
+
+    // The aftertouch and the velocity are sources like the wheel.
+    host.AddScore({Param(now(), kParamPosition, 0.2), Param(now(), kParamAftertouch, 0.5),
+                   Param(now(), kParamBrightness, 0.25)});
+    host.AddScore(Route(now(), kModTargetPosition, ModSource::Aftertouch, 1.0));
+    host.AddScore(Route(now(), kModTargetBrightness, ModSource::Velocity, 1.0));
+    host.AddScore({NoteOn(now() + 24, 60, 64)});
+    settle();
+    CHECK(close_to(engine.ControlValue(Control::Position), 0.7));
+    CHECK(bridge.Mod().Value(ModSource::Velocity) == 64.0f / 127.0f);
+    CHECK(close_to(engine.ControlValue(Control::Brightness), 0.25 + 64.0 / 127.0));
+    // An LFO swings both ways around the knob's value and stays in its reach.
+    host.AddScore(Route(now(), kModTargetPosition, ModSource::Lfo1, 0.25));
+    host.AddScore({Param(now(), ModParam(kModLfo1Rate), ModRateNormalized(5.0)),
+                   Param(now(), kParamPosition, 0.5)});
+    settle();
+    float low = 1.0f, high = 0.0f;
+    for(int block = 0; block < 2000; ++block) { // 0.5 s: more than two periods
+        host.Process(12);
+        low = std::min(low, bridge.ModulatedValue(kModTargetPosition));
+        high = std::max(high, bridge.ModulatedValue(kModTargetPosition));
+    }
+    CHECK(low >= 0.25f - 1e-6f && low < 0.26f && high <= 0.75f + 1e-6f && high > 0.74f);
+    CHECK(host.allocations == 0);
+    std::printf("modulation targets: wheel, aftertouch, velocity and an LFO move Structure, "
+                "Damping (in the parameter's sense), Tune (12 semitones, rounded while locked) "
+                "and Position; without source or depth the knob's own value, exactly\n");
+}
+
+// The gate of the envelope (the held keys), the song's time and what the
+// window is told.
+void TestModulationPerformance() {
+    // Keys held: MIDI keys by their note-offs, screen keys by their release.
+    {
+        PluginHost host({48000.0, 2048, false, kRealtime});
+        Processor& processor = *host.processor;
+        const Modulation& mod = processor.Bridge().Mod();
+        host.AddScore({Param(0, ModParam(kModEnvAttack), ModTimeNormalized(0.01)),
+                       Param(0, ModParam(kModEnvDecay), ModTimeNormalized(0.02)),
+                       Param(0, ModParam(kModEnvSustain), 0.6),
+                       Param(0, ModParam(kModEnvRelease), ModTimeNormalized(0.02))});
+        host.Run(480);
+        CHECK(!processor.GateHeld() && !mod.Gate() && mod.Value(ModSource::Envelope) == 0.0f);
+        host.AddScore({NoteOn(host.position + 5, 60, 100), NoteOn(host.position + 30, 64, 90)});
+        host.Run(240); // 5 ms: in the attack
+        CHECK(processor.GateHeld() && mod.Gate());
+        const float rising = mod.Value(ModSource::Envelope);
+        CHECK(rising > 0.2f && rising < 0.8f);
+        host.Run(4800); // attack and decay are over: the sustain level
+        CHECK(std::fabs(mod.Value(ModSource::Envelope) - 0.6f) < 0.01f);
+        // One of two keys let go: the gate stays. A note-off for a key that
+        // is not held, and one with a note-on of velocity 0: nothing, and the gate ends.
+        host.AddScore({NoteOff(host.position + 3, 60), NoteOff(host.position + 9, 72)});
+        host.Run(480);
+        CHECK(processor.GateHeld() && mod.Gate());
+        CHECK(std::fabs(mod.Value(ModSource::Envelope) - 0.6f) < 0.01f);
+        host.AddScore({NoteOn(host.position + 3, 64, 0)});
+        host.Run(48);
+        CHECK(!processor.GateHeld() && !mod.Gate());
+        host.Run(9600);
+        CHECK(mod.Value(ModSource::Envelope) == 0.0f);
+        // The sound does not end with the key: a struck resonator rings.
+        CHECK(processor.Engine().TriggerCount() == 2);
+        // The same key struck twice needs one release.
+        host.AddScore({NoteOn(host.position, 67, 100), NoteOn(host.position + 100, 67, 100),
+                       NoteOff(host.position + 200, 67)});
+        host.Run(150);
+        CHECK(mod.Gate());
+        host.Run(330);
+        CHECK(!mod.Gate());
+        // A screen key holds the gate until it is let go.
+        CHECK(SendNote(processor, 72) == kResultOk);
+        host.Run(480);
+        CHECK(processor.GateHeld() && mod.Gate() && mod.Value(ModSource::Velocity) == 100.0f / 127.0f);
+        CHECK(SendNote(processor, 74) == kResultOk);
+        host.Run(480);
+        CHECK(SendNote(processor, 72, 0) == kResultOk);
+        host.Run(480);
+        CHECK(mod.Gate());
+        CHECK(SendNote(processor, 74, 0) == kResultOk);
+        host.Run(480);
+        CHECK(!processor.GateHeld() && !mod.Gate());
+        // A tap that is over before the next block still starts the envelope.
+        host.Run(9600);
+        CHECK(mod.Value(ModSource::Envelope) == 0.0f);
+        CHECK(SendNote(processor, 76) == kResultOk && SendNote(processor, 76, 0) == kResultOk);
+        host.Process(64);
+        CHECK(mod.Value(ModSource::Envelope) > 0.0f);
+        host.Process(64);
+        CHECK(!mod.Gate());
+        // Keys held when the plug-in is switched off are not held afterwards.
+        host.AddScore({NoteOn(host.position, 60, 100)});
+        host.Run(480);
+        CHECK(mod.Gate());
+        CHECK(processor.setActive(false) == kResultOk && processor.setActive(true) == kResultOk);
+        host.Run(480);
+        CHECK(!processor.GateHeld() && !mod.Gate() && mod.Value(ModSource::Envelope) == 0.0f);
+        CHECK(host.allocations == 0);
+    }
+    // The song: tempo, position and whether it plays, as the host tells them.
+    {
+        PluginHost host({48000.0, 2048, false, kRealtime});
+        const Modulation& mod = host.processor->Bridge().Mod();
+        const auto close_to = [&] {
+            // Within a quantum of the host's position at the end of the block.
+            return std::fabs(mod.SongPosition() - host.SongPosition())
+                   < 2.0 * 12.0 / 48000.0 * mod.Tempo() / 60.0 + 1e-5;
+        };
+        host.Run(480); // a host that tells nothing: 120 BPM, standing
+        CHECK(mod.Tempo() == 120.0 && !mod.Playing() && mod.SongPosition() == 0.0);
+        host.SetTransport(false, 90.0, 8.0);
+        host.Run(480);
+        CHECK(mod.Tempo() == 90.0 && !mod.Playing());
+        host.SetTransport(true, 90.0, 8.0);
+        host.Run(48000, VaryingBlocks());
+        CHECK(mod.Playing() && close_to() && std::fabs(mod.SongPosition() - 9.5) < 0.01);
+        // A jump back (a loop), a jump far ahead, a start before the song's zero.
+        for(const double position : {4.0, 100000.25, -2.0, 1000000.0}) {
+            host.SetTransport(true, 90.0, position);
+            host.Run(4800, VaryingBlocks());
+            CHECK(mod.Playing() && close_to());
+        }
+        // The tempo changes while the song plays: the position keeps pace.
+        host.SetTransport(true, 174.0, host.SongPosition());
+        host.Run(48000, VaryingBlocks());
+        CHECK(mod.Tempo() == 174.0 && close_to());
+        host.SetTransport(false, 174.0, host.SongPosition());
+        host.Run(480);
+        const double stopped = mod.SongPosition();
+        host.Run(4800);
+        CHECK(!mod.Playing() && mod.SongPosition() == stopped);
+        // No tempo worth the name: the default.
+        host.SetTransport(true, 0.0, 0.0);
+        host.Run(480);
+        CHECK(mod.Tempo() == 120.0);
+        host.NoTransport();
+        host.Run(480);
+        CHECK(mod.Tempo() == 120.0 && !mod.Playing());
+        // A synchronised LFO follows the song: after a jump its phase is the
+        // song position's, whatever it was before.
+        host.AddScore({Param(host.position, ModParam(kModLfo1Sync), 1.0),
+                       Param(host.position, ModParam(kModLfo1Rate), ModDivisionNormalized(8))});
+        host.SetTransport(true, 120.0, 16.75);
+        host.Process(48);
+        const double phase = mod.LfoPhase(0);
+        const double expected = mod.SongPosition() - std::floor(mod.SongPosition());
+        CHECK(std::fabs(phase - expected) < 0.002 || std::fabs(phase - expected) > 0.998);
+        CHECK(host.allocations == 0);
+    }
+    // The window is told what a modulated knob sounds like, now and then;
+    // about the others it hears nothing.
+    {
+        PluginHost host({48000.0, 2048, false, kRealtime});
+        host.Run(48000);
+        CHECK(host.meters.empty());
+        host.AddScore(Route(host.position, kModTargetBrightness, ModSource::Lfo1, 0.5));
+        host.AddScore({Param(host.position, ModParam(kModLfo1Rate), ModRateNormalized(2.0))});
+        host.Run(48000, 64);
+        CHECK(!host.meters.empty() && host.meters.size() <= 35); // every 30 ms at most
+        CHECK(host.meters.size() >= 25);
+        double low = 1.0, high = 0.0;
+        for(const auto& [id, value] : host.meters) {
+            CHECK(id == MeterParam(kModTargetBrightness) && value >= 0.0 && value <= 1.0);
+            low = std::min(low, value);
+            high = std::max(high, value);
+        }
+        CHECK(low < 0.1 && high > 0.9); // 0.5 +- 0.5
+        // A value that stands still is told once: the last one told is the
+        // knob's value, as close as the step below which nothing is told.
+        host.AddScore(Route(host.position, kModTargetBrightness, ModSource::Wheel, 0.5));
+        host.AddScore({Param(host.position, kParamModWheel, 0.4)});
+        host.Run(9600);
+        const double standing = host.processor->Bridge().ModulatedValue(kModTargetBrightness);
+        CHECK(std::fabs(standing - 0.7) < 1e-6);
+        CHECK(std::fabs(host.meters.back().second - standing) < Processor::kMeterStep);
+        host.meters.clear();
+        host.Run(48000);
+        CHECK(host.meters.empty());
+        // Switched off and on again, it is told again, though it is the same.
+        host.AddScore({Param(host.position, ModDepthParam(kModTargetBrightness), 0.5)});
+        host.Run(4800);
+        CHECK(host.meters.empty());
+        host.AddScore({Param(host.position, ModDepthParam(kModTargetBrightness), 0.75)});
+        host.Run(4800);
+        CHECK(host.meters.size() >= 1 && host.meters.size() <= 4
+              && std::fabs(host.meters.back().second - standing) < Processor::kMeterStep);
+        // One-sample blocks: no more often than with large ones.
+        host.AddScore(Route(host.position, kModTargetBrightness, ModSource::Lfo1, 0.5));
+        host.Run(480);
+        host.meters.clear();
+        host.Run(24000, 1);
+        CHECK(!host.meters.empty() && host.meters.size() <= 18);
+        CHECK(host.allocations == 0);
+    }
+    // A restart begins the modulation anew: the same samples as a fresh
+    // instance with the same state.
+    {
+        const std::vector<double> state = WithModulation(
+            {},
+            {{ModTargetSource(kModTargetBrightness), SourceValue(ModSource::Lfo1)},
+             {ModTargetDepth(kModTargetBrightness), 0.9},
+             {ModTargetSource(kModTargetPosition), SourceValue(ModSource::SampleHold)},
+             {ModTargetDepth(kModTargetPosition), 0.1},
+             {ModTargetSource(kModTargetStructure), SourceValue(ModSource::Envelope)},
+             {ModTargetDepth(kModTargetStructure), 0.8},
+             {kModLfo1Rate, 0.8},
+             {kModSampleHoldRate, 0.9}});
+        const auto notes = [](std::int64_t at) {
+            return HostScore{NoteOn(at + 10, 60, 100), NoteOn(at + 3000, 67, 90),
+                             NoteOff(at + 6000, 60), NoteOn(at + 9000, 72, 110)};
+        };
+        PluginHost used({48000.0, 2048, false, kRealtime});
+        CHECK(LoadState(*used.processor, MakeState(kStateVersion, state)) == kResultOk);
+        used.AddScore(notes(0));
+        used.AddScore({Param(100, kParamModWheel, 0.7), Param(200, kParamAftertouch, 0.3)});
+        used.Run(30000, VaryingBlocks());
+        CHECK(used.processor->setActive(false) == kResultOk);
+        CHECK(used.processor->setActive(true) == kResultOk);
+        const std::int64_t silence = 12000;
+        used.Run(silence, 256);
+        used.Clear();
+        used.AddScore(notes(used.position));
+        used.Run(24000, 256);
+        PluginHost fresh({48000.0, 2048, false, kRealtime});
+        CHECK(fresh.processor->setActive(false) == kResultOk);
+        CHECK(LoadState(*fresh.processor, SavedState(*used.processor)) == kResultOk);
+        CHECK(fresh.processor->setActive(true) == kResultOk);
+        fresh.Run(silence, 256);
+        fresh.Clear();
+        fresh.AddScore(notes(fresh.position));
+        fresh.Run(24000, 256);
+        CHECK(Energy(fresh.Stereo()) > 0.001 && used.Stereo() == fresh.Stereo());
+        // The wheel and the aftertouch are no part of a project.
+        CHECK(SavedState(*used.processor) == MakeState(kStateVersion, state));
+    }
+    std::printf("modulation in performance: held MIDI and screen keys are the envelope's gate; "
+                "tempo, position, jumps and stops of the song arrive; the window hears a "
+                "modulated knob's value at most every 30 ms; a restart begins the modulation "
+                "anew\n");
+}
+
+// The cases of Codex's review of 0.4.0 (TC-R15 to TC-R24) that need no window.
+void TestModulationReview() {
+    const auto beat_distance = [](double a, double b) { return std::fabs(a - b); };
+    // TC-R16: a key struck and let go within one quantum gives one quantum of
+    // attack, from MIDI and from the screen, whatever the block size.
+    {
+        const auto tap = [](bool screen, int block, int samples) {
+            PluginHost host({48000.0, 2048, false, kRealtime});
+            host.Run(480);
+            if(screen) {
+                CHECK(SendNote(*host.processor, 60) == kResultOk
+                      && SendNote(*host.processor, 60, 0) == kResultOk);
+            } else {
+                host.AddScore({NoteOn(host.position, 60, 100), NoteOff(host.position, 60)});
+            }
+            host.Run(samples, block);
+            CHECK(host.processor->Engine().TriggerCount() == 1 && !host.processor->GateHeld());
+            return host.processor->Bridge().Mod().Value(ModSource::Envelope);
+        };
+        const float peak = tap(false, 12, 12);
+        CHECK(peak > 0.03f && peak < 0.05f); // 0.25 ms of an attack of 6.3 ms
+        CHECK(tap(true, 12, 12) == peak);
+        const float later = tap(false, 12, 2048);
+        CHECK(later > 0.0f && later < peak);
+        for(const int block : {12, 64, 333, 2048})
+            CHECK(tap(true, block, 2048) == later && tap(false, block, 2048) == later);
+        // Struck between two quanta, both events land on the next one.
+        PluginHost host({48000.0, 2048, false, kRealtime});
+        host.AddScore({NoteOn(1, 60, 100), NoteOff(2, 60)});
+        host.Run(24);
+        CHECK(host.processor->Bridge().Mod().Value(ModSource::Envelope) == peak);
+    }
+    // TC-R17: notes with numbers are held one by one.
+    {
+        PluginHost host({48000.0, 2048, false, kRealtime});
+        const auto held_after = [&host](HostScore events) {
+            for(Ev& ev : events)
+                ev.sample = host.position;
+            host.AddScore(events);
+            host.Run(48);
+            CHECK(host.processor->GateHeld() == host.processor->Bridge().Mod().Gate());
+            return host.processor->GateHeld();
+        };
+        CHECK(held_after({NoteOnAs(0, 60, 100, 11), NoteOnAs(0, 60, 100, 12)}));
+        CHECK(held_after({NoteOffAs(0, 60, 11)}));
+        CHECK(held_after({NoteOffAs(0, 60, 11), NoteOffAs(0, 60, 13), NoteOffAs(0, 62, 12)}));
+        CHECK(!held_after({NoteOffAs(0, 60, 12)}));
+        // Every number but -1 is one; the same number again is the same note.
+        CHECK(held_after({NoteOnAs(0, 60, 100, 0), NoteOnAs(0, 60, 100, -2)}));
+        CHECK(held_after({NoteOnAs(0, 60, 100, 0), NoteOffAs(0, 60, 0)}));
+        CHECK(!held_after({NoteOffAs(0, 60, -2)}));
+        // A note-off without a number ends one note, one with a number also a
+        // note struck without.
+        CHECK(held_after({NoteOnAs(0, 60, 100, 11), NoteOnAs(0, 60, 100, 12)}));
+        CHECK(held_after({NoteOff(0, 60)}));
+        CHECK(held_after({NoteOffAs(0, 60, 11)})); // that was the one just ended
+        CHECK(!held_after({NoteOff(0, 60)}));
+        CHECK(held_after({NoteOn(0, 60, 100)}) && !held_after({NoteOffAs(0, 60, 7)}));
+        // More than there is room for: the rest of one pitch counts as the
+        // last one struck.
+        const int room = static_cast<int>(Processor::kNumberedNotes);
+        HostScore many;
+        for(int id = 0; id < room + 4; ++id)
+            many.push_back(NoteOnAs(0, 60, 100, id));
+        CHECK(held_after(many));
+        many.clear();
+        for(int id = 0; id < room; ++id)
+            many.push_back(NoteOffAs(0, 60, id));
+        CHECK(held_after(many));
+        CHECK(held_after({NoteOffAs(0, 60, room), NoteOffAs(0, 60, room + 1),
+                          NoteOffAs(0, 60, room + 2)}));
+        CHECK(!held_after({NoteOffAs(0, 60, room + 3)}));
+        CHECK(host.allocations == 0);
+    }
+    // TC-R18: a note-off does not move the strikes of an unordered list.
+    {
+        const auto render = [](const HostScore& score) {
+            PluginHost host({48000.0, 2048, false, kRealtime}, score);
+            host.Run(4800, 480);
+            return host.Stereo();
+        };
+        const auto plain = render({NoteOn(0, 60, 100), NoteOn(24, 72, 100)});
+        CHECK(Energy(plain) > 1e-4);
+        CHECK(render({NoteOn(0, 60, 100), NoteOff(120, 60), NoteOn(24, 72, 100)}) == plain);
+    }
+    // TC-R19: the note value of a rate is the one the display shows, also
+    // where a float would fall on the other side of the edge.
+    {
+        const double edge = 8.0 / 17.0 - 1e-10;
+        CHECK(ModDivisionIndex(edge) == 7 && ModDivisionIndex(static_cast<float>(edge)) == 8);
+        PluginHost host({48000.0, 2048, false, kRealtime});
+        host.AddScore({Param(0, ModParam(kModLfo1Sync), 1.0), Param(0, ModParam(kModLfo1Rate), edge)});
+        host.SetTransport(true, 120.0, 1.2);
+        host.Process(12);
+        CHECK(std::fabs(host.processor->Bridge().Mod().LfoPhase(0) - 1.2 / kModDivisionBeats[7])
+              < 0.001);
+    }
+    // TC-R20: small jumps arrive, whether the host counts samples or not; a
+    // steady song is not told again, so its blocks do not matter.
+    {
+        for(const bool counts : {true, false}) {
+            PluginHost host({48000.0, 2048, false, kRealtime});
+            const Modulation& mod = host.processor->Bridge().Mod();
+            if(!counts)
+                host.NoSampleCount();
+            host.SetTransport(true, 120.0, 4.0);
+            host.Run(4800, 480);
+            CHECK(beat_distance(mod.SongPosition(), host.SongPosition()) < 1e-5);
+            for(const double jump : {0.005, -0.005}) {
+                host.SetTransport(true, 120.0, host.SongPosition() + jump);
+                host.Run(4800, 480);
+                CHECK(beat_distance(mod.SongPosition(), host.SongPosition()) < 1e-5);
+            }
+            // Below a millisecond only the sample count can tell.
+            host.SetTransport(true, 120.0, host.SongPosition() + 0.001); // 24 samples
+            host.Run(4800, 480);
+            const double off = beat_distance(mod.SongPosition(), host.SongPosition());
+            CHECK(counts ? off < 1e-5 : off > 0.0009 && off < 0.0011);
+        }
+        const HostScore score = ModulatedPerformance(48000.0, 48000, 21);
+        const auto render = [&score](int block) {
+            PluginHost host({48000.0, 2048, false, kRealtime}, score);
+            host.NoSampleCount();
+            host.SetTransport(true, 126.5, 3.0);
+            host.Run(48000, block);
+            return host.Stereo();
+        };
+        const std::vector<float> reference = render(64);
+        for(const int block : {1, 7, 333, 2048})
+            CHECK(render(block) == reference);
+    }
+    // TC-R23: an input off for a moment, a quantum or less, is told again.
+    {
+        PluginHost host({48000.0, 2048, false, kRealtime});
+        host.AddScore(Route(0, kModTargetBrightness, ModSource::Wheel, 0.5));
+        host.AddScore({Param(0, kParamModWheel, 0.4)});
+        host.Run(9600, 480);
+        CHECK(!host.meters.empty());
+        const double standing = host.meters.back().second;
+        for(const int samples : {12, 1, 0}) {
+            host.meters.clear();
+            const std::int64_t at = host.position + 24;
+            host.AddScore({Param(at, ModDepthParam(kModTargetBrightness), 0.5),
+                           Param(at + samples, ModDepthParam(kModTargetBrightness), 0.75)});
+            host.Run(4800, 480);
+            CHECK(!host.meters.empty() && host.meters.size() <= 3);
+            CHECK(std::fabs(host.meters.back().second - standing) < Processor::kMeterStep);
+        }
+        CHECK(host.allocations == 0);
+    }
+    // TC-R24: a mixer input set to the mixer is an input without a source, in
+    // the project as in the sound.
+    {
+        std::vector<double> self = WithModulation({}, {{kModMixASource, SourceValue(ModSource::Mix)},
+                                                       {kModMixBSource, SourceValue(ModSource::Mix)}});
+        const std::vector<double> none = WithModulation({}, {});
+        PluginHost loaded({48000.0, 2048, false, kRealtime});
+        CHECK(LoadState(*loaded.processor, MakeState(kStateVersion, self)) == kResultOk);
+        CHECK(SavedState(*loaded.processor) == MakeState(kStateVersion, none));
+        PluginHost told({48000.0, 2048, false, kRealtime});
+        const auto before = SavedState(*told.processor);
+        told.AddScore({Param(0, ModParam(kModMixASource), SourceValue(ModSource::Mix)),
+                       Param(0, ModParam(kModMixBSource), SourceValue(ModSource::Mix))});
+        told.Run(480);
+        CHECK(SavedState(*told.processor) == before);
+        IPtr<Controller> controller = owned(new Controller());
+        CHECK(controller->initialize(nullptr) == kResultOk);
+        for(const unsigned input : {kModMixASource, kModMixBSource}) {
+            CHECK(controller->setParamNormalized(ModParam(input), SourceValue(ModSource::Lfo2))
+                  == kResultOk);
+            CHECK(controller->getParamNormalized(ModParam(input)) == SourceValue(ModSource::Lfo2));
+            CHECK(controller->setParamNormalized(ModParam(input), SourceValue(ModSource::Mix))
+                  == kResultOk);
+            CHECK(controller->getParamNormalized(ModParam(input)) == 0.0);
+        }
+        // A knob may well listen to the mixer.
+        CHECK(controller->setParamNormalized(ModSourceParam(0), SourceValue(ModSource::Mix))
+              == kResultOk);
+        CHECK(controller->getParamNormalized(ModSourceParam(0)) == SourceValue(ModSource::Mix));
+        CHECK(controller->terminate() == kResultOk);
+    }
+    std::printf("modulation, review of 0.4.0: taps, numbered notes, unordered lists, note values, "
+                "small jumps, meters and the mixer's own inputs\n");
+}
+
+// The cases of Codex's review of 0.4.1 (TC-R25 to TC-R28).
+void TestModulationReview2() {
+    // TC-R25: a note held beyond the room for numbered notes stays in one
+    // place, so its one release ends it, whatever became free meanwhile.
+    {
+        const int room = static_cast<int>(Processor::kNumberedNotes);
+        const auto start = [room](PluginHost& host) {
+            HostScore many;
+            for(int id = 0; id < room; ++id)
+                many.push_back(NoteOnAs(0, 60, 100, id));
+            many.push_back(NoteOnAs(0, 67, 100, 900));
+            host.AddScore(many);
+            host.Run(48);
+        };
+        const auto held_after = [](PluginHost& host, HostScore events) {
+            for(Ev& ev : events)
+                ev.sample = host.position;
+            host.AddScore(events);
+            host.Run(48);
+            CHECK(host.processor->GateHeld() == host.processor->Bridge().Mod().Gate());
+            return host.processor->GateHeld();
+        };
+        HostScore rest;
+        for(int id = 1; id < room; ++id)
+            rest.push_back(NoteOffAs(0, 60, id));
+        // Struck again once there is room.
+        {
+            PluginHost host({48000.0, 2048, false, kRealtime});
+            start(host);
+            CHECK(held_after(host, {NoteOffAs(0, 60, 0), NoteOnAs(0, 67, 100, 900)}));
+            CHECK(held_after(host, rest));
+            CHECK(!held_after(host, {NoteOffAs(0, 67, 900)}));
+            CHECK(host.allocations == 0);
+        }
+        // Another number of the same pitch is another note, in the table now;
+        // each ends with its own release, in either order.
+        for(const bool first : {true, false}) {
+            PluginHost host({48000.0, 2048, false, kRealtime});
+            start(host);
+            CHECK(held_after(host, {NoteOffAs(0, 60, 0), NoteOnAs(0, 67, 100, 901)}));
+            CHECK(held_after(host, rest));
+            CHECK(held_after(host, {NoteOffAs(0, 67, first ? 900 : 901)}));
+            CHECK(!held_after(host, {NoteOffAs(0, 67, first ? 901 : 900)}));
+        }
+        // Two beyond the room on one pitch count as the last one: the gate
+        // does not stay open, whichever is let go last.
+        for(const bool first : {true, false}) {
+            PluginHost host({48000.0, 2048, false, kRealtime});
+            start(host);
+            CHECK(held_after(host, {NoteOnAs(0, 67, 100, 901)}));
+            CHECK(held_after(host, {NoteOffAs(0, 60, 0), NoteOnAs(0, 67, 100, 900)}));
+            CHECK(held_after(host, rest));
+            CHECK(held_after(host, {NoteOffAs(0, 67, first ? 900 : 901)}));
+            CHECK(!held_after(host, {NoteOffAs(0, 67, first ? 901 : 900)}));
+        }
+        // A key without a number is a note of its own beside it, and a
+        // release without a number ends both, one after the other.
+        {
+            PluginHost host({48000.0, 2048, false, kRealtime});
+            start(host);
+            CHECK(held_after(host, {NoteOn(0, 67, 100), NoteOffAs(0, 60, 0)}));
+            CHECK(held_after(host, rest));
+            CHECK(held_after(host, {NoteOffAs(0, 67, 900)}));
+            CHECK(!held_after(host, {NoteOff(0, 67)}));
+        }
+        {
+            PluginHost host({48000.0, 2048, false, kRealtime});
+            start(host);
+            CHECK(held_after(host, {NoteOn(0, 67, 100), NoteOffAs(0, 60, 0)}));
+            CHECK(held_after(host, rest));
+            CHECK(held_after(host, {NoteOff(0, 67)}));
+            CHECK(!held_after(host, {NoteOff(0, 67)}));
+        }
+        // A restart knows of none.
+        {
+            PluginHost host({48000.0, 2048, false, kRealtime});
+            start(host);
+            CHECK(host.processor->setActive(false) == kResultOk
+                  && host.processor->setActive(true) == kResultOk);
+            CHECK(!held_after(host, {}));
+            CHECK(held_after(host, {NoteOnAs(0, 67, 100, 900)}));
+            CHECK(!held_after(host, {NoteOffAs(0, 67, 900)}));
+        }
+    }
+    // TC-R26: a loop of exactly one block begins anew with every block; also
+    // with a call without samples in between.
+    for(const bool flush : {false, true}) {
+        PluginHost host({48000.0, 2048, false, kRealtime});
+        const Modulation& mod = host.processor->Bridge().Mod();
+        host.AddScore({Param(0, ModParam(kModSampleHoldSync), 1.0),
+                       Param(0, ModParam(kModSampleHoldRate), 0.0),
+                       Param(0, ModParam(kModSampleHoldSmooth), 0.0)});
+        host.Run(48);
+        const double start = 2966.0 / 24000.0; // 34 samples before a 1/32
+        double end = 0.0;
+        float value = 0.0f;
+        for(int pass = 0; pass < 200; ++pass) {
+            host.SetTransport(true, 120.0, start);
+            host.Process(24);
+            if(flush) {
+                host.SetTransport(true, 120.0, start);
+                host.Process(0);
+            }
+            if(pass == 0) {
+                end = mod.SongPosition();
+                value = mod.Value(ModSource::SampleHold);
+            }
+            CHECK(mod.SongPosition() == end && mod.Value(ModSource::SampleHold) == value);
+        }
+        CHECK(std::fabs(end - start - 24.0 / 24000.0) < 1e-6);
+        CHECK(host.allocations == 0);
+    }
+    // TC-R27: a position the host rounds, to 1/96 or to the MIDI clock's
+    // 1/24, does not disturb a song whose sample count runs on: the same
+    // samples at every block size, and the same as from an exact host.
+    {
+        const HostScore score = ModulatedPerformance(48000.0, 96000, 21);
+        const auto render = [&score](double grid, int block) {
+            PluginHost host({48000.0, 2048, false, kRealtime}, score);
+            host.RoundPosition(grid);
+            host.SetTransport(true, 126.5, 3.0);
+            host.Run(96000, block);
+            CHECK(std::fabs(host.processor->Bridge().Mod().SongPosition() - host.SongPosition())
+                  < 1e-3);
+            return host.Stereo();
+        };
+        const std::vector<float> exact = render(0.0, 64);
+        for(const double grid : {1.0 / 96.0, 1.0 / 24.0})
+            for(const int block : {12, 64, 333, 2048})
+                CHECK(render(grid, block) == exact);
+    }
+    // The other side of it: what is no rounding is still followed.
+    {
+        // A tempo that moved within a block: at once.
+        PluginHost host({48000.0, 2048, false, kRealtime});
+        const Modulation& mod = host.processor->Bridge().Mod();
+        host.SetTransport(true, 120.0, 4.0);
+        host.Run(4800, 480);
+        host.SetTransport(true, 140.0, host.SongPosition() + 0.004, false);
+        host.Run(480, 480);
+        CHECK(std::fabs(mod.SongPosition() - host.SongPosition()) < 1e-5);
+        // A song a little faster than the tempo the host names: within a few
+        // milliseconds, for as long as it plays.
+        for(const double song : {120.2, 119.8}) {
+            for(const int block : {64, 480}) {
+                PluginHost drifting({48000.0, 2048, false, kRealtime});
+                drifting.NameTempo(120.0);
+                drifting.SetTransport(true, song, 4.0);
+                double furthest = 0.0;
+                for(int second = 0; second < 20; ++second) {
+                    drifting.Run(48000, block);
+                    furthest = std::max(furthest,
+                                        std::fabs(drifting.processor->Bridge().Mod().SongPosition()
+                                                  - drifting.SongPosition()));
+                }
+                CHECK(furthest > 0.001 && furthest < 0.01); // 0.067 without
+            }
+        }
+        // A jump the sample count does not show, larger than any rounding.
+        PluginHost jumping({48000.0, 2048, false, kRealtime});
+        jumping.SetTransport(true, 120.0, 4.0);
+        jumping.Run(4800, 480);
+        jumping.SetTransport(true, 120.0, jumping.SongPosition() + 0.06, false);
+        jumping.Run(480, 480);
+        CHECK(std::fabs(jumping.processor->Bridge().Mod().SongPosition() - jumping.SongPosition())
+              < 1e-5);
+    }
+    // TC-R28: a drag of a ring ends once, also if the host's answer to the
+    // end, or to the beginning, leads back to the ring.
+    for(const char during : {'e', 'b', 'p'}) {
+        std::string told;
+        ModRing* view = nullptr;
+        bool answered = false; // the host answers once
+        const auto tell = [&told, &view, &answered, during](char kind) {
+            told += kind;
+            if(kind == during && !answered) {
+                answered = true;
+                view->LetGo();
+            }
+        };
+        ModRing::Callbacks callbacks;
+        callbacks.begin = [tell] { tell('b'); };
+        callbacks.change = [tell](double) { tell('p'); };
+        callbacks.end = [tell] { tell('e'); };
+        const auto ring = VSTGUI::makeOwned<ModRing>(VSTGUI::CRect(0, 0, 14, 14), "Test", true,
+                                                     std::move(callbacks));
+        view = ring;
+        VSTGUI::MouseDownEvent down(VSTGUI::CPoint(5, 100), VSTGUI::MouseButton::Left);
+        ring->onMouseDownEvent(down);
+        VSTGUI::MouseMoveEvent move(VSTGUI::CPoint(5, 50), VSTGUI::MouseButton::Left);
+        ring->onMouseMoveEvent(move);
+        VSTGUI::MouseMoveEvent further(VSTGUI::CPoint(5, 40), VSTGUI::MouseButton::Left);
+        ring->onMouseMoveEvent(further);
+        VSTGUI::MouseCancelEvent cancel;
+        ring->onMouseCancelEvent(cancel);
+        CHECK(told == (during == 'e' ? "bppe" : during == 'b' ? "be" : "bpe"));
+    }
+    std::printf("modulation, review of 0.4.1: notes beyond the table, loops of one block, rounded "
+                "positions, drift, a ring let go from within the host's answer\n");
+}
+
 // --- The controller -----------------------------------------------------------
 
 std::string Text(Controller& controller, ParamID id, double normalized) {
@@ -1564,9 +2642,9 @@ bool Typed(Controller& controller, ParamID id, const char* text, ParamValue& nor
 void TestController() {
     IPtr<Controller> controller = owned(new Controller());
     CHECK(controller->initialize(nullptr) == kResultOk);
-    CHECK(controller->getParameterCount() == kParamCount);
+    CHECK(controller->getParameterCount() == kControllerParamCount && kControllerParamCount == 53);
 
-    // The parameters as the host sees them.
+    // The parameters as the host sees them: first those up to 0.3.x.
     const struct {
         ParamID id;
         const char* title;
@@ -1578,7 +2656,7 @@ void TestController() {
                     {106, "Model", 5, 0.0},      {107, "Volume", 0, 1.0},
                     {108, "Pitch Bend", 0, 0.5}, {109, "Filter", 0, 1.0},
                     {110, "Tune Free", 1, 0.0},  {111, "Polyphony", 2, 0.0}};
-    for(int i = 0; i < kParamCount; ++i) {
+    for(int i = 0; i < static_cast<int>(std::size(expected)); ++i) {
         ParameterInfo info{};
         CHECK(controller->getParameterInfo(i, info) == kResultOk);
         CHECK(info.id == expected[i].id && info.stepCount == expected[i].steps);
@@ -1590,6 +2668,146 @@ void TestController() {
               == (info.id == kParamModel || info.id == kParamTuneFree
                   || info.id == kParamPolyphony));
         CHECK(controller->getParamNormalized(info.id) == expected[i].default_value);
+    }
+
+    // Since 0.4.0: the modulation. Its 34 settings in the order of
+    // ModSetting, then the mod wheel and the aftertouch, then the five values
+    // the processor writes for the window.
+    {
+        const struct {
+            ParamID id;
+            const char* title;
+            int32 steps;
+            double default_value;
+        } mod[] = {{112, "LFO 1 Shape", 3, 0.0},
+                   {113, "LFO 1 Rate", 0, 0.5},
+                   {114, "LFO 1 Sync", 1, 0.0},
+                   {115, "LFO 1 Retrigger", 1, 0.0},
+                   {116, "LFO 1 Rate Mod Source", 8, 0.0},
+                   {117, "LFO 1 Rate Mod Depth", 0, 0.5},
+                   {118, "LFO 2 Shape", 3, 0.0},
+                   {119, "LFO 2 Rate", 0, 0.25},
+                   {120, "LFO 2 Sync", 1, 0.0},
+                   {121, "LFO 2 Retrigger", 1, 0.0},
+                   {122, "LFO 2 Rate Mod Source", 8, 0.0},
+                   {123, "LFO 2 Rate Mod Depth", 0, 0.5},
+                   {124, "Env Attack", 0, 0.2},
+                   {125, "Env Decay", 0, 0.6},
+                   {126, "Env Sustain", 0, 0.5},
+                   {127, "Env Release", 0, 0.65},
+                   {128, "S&H Rate", 0, 0.7},
+                   {129, "S&H Sync", 1, 0.0},
+                   {130, "S&H Smooth", 0, 0.0},
+                   {131, "Mix Mode", 1, 0.0},
+                   {132, "Mix A Source", 8, 0.0},
+                   {133, "Mix A Depth", 0, 0.5},
+                   {134, "Mix B Source", 8, 0.0},
+                   {135, "Mix B Depth", 0, 0.5},
+                   {136, "Tune Mod Source", 8, 0.0},
+                   {137, "Tune Mod Depth", 0, 0.5},
+                   {138, "Structure Mod Source", 8, 0.0},
+                   {139, "Structure Mod Depth", 0, 0.5},
+                   {140, "Brightness Mod Source", 8, 0.0},
+                   {141, "Brightness Mod Depth", 0, 0.5},
+                   {142, "Damping Mod Source", 8, 0.0},
+                   {143, "Damping Mod Depth", 0, 0.5},
+                   {144, "Position Mod Source", 8, 0.0},
+                   {145, "Position Mod Depth", 0, 0.5},
+                   {146, "Mod Wheel", 0, 0.0},
+                   {147, "Aftertouch", 0, 0.0},
+                   {148, "Tune Modulated", 0, 0.0},
+                   {149, "Structure Modulated", 0, 0.0},
+                   {150, "Brightness Modulated", 0, 0.0},
+                   {151, "Damping Modulated", 0, 0.0},
+                   {152, "Position Modulated", 0, 0.0}};
+        CHECK(std::size(mod) == kControllerParamCount - 12);
+        for(int i = 0; i < static_cast<int>(std::size(mod)); ++i) {
+            ParameterInfo info{};
+            CHECK(controller->getParameterInfo(12 + i, info) == kResultOk);
+            CHECK(info.id == mod[i].id && info.stepCount == mod[i].steps);
+            CHECK(StringConvert::convert(info.title) == mod[i].title);
+            CHECK(info.defaultNormalizedValue == mod[i].default_value);
+            CHECK(controller->getParamNormalized(info.id) == mod[i].default_value);
+            const bool meter = info.id >= kParamMeterFirst;
+            // Lists and switches are chosen in the window; everything
+            // continuous can be automated; the meters are read only.
+            CHECK(((info.flags & ParameterInfo::kIsList) != 0) == (mod[i].steps > 0));
+            CHECK(((info.flags & ParameterInfo::kCanAutomate) != 0) == (mod[i].steps == 0 && !meter));
+            CHECK(((info.flags & ParameterInfo::kIsReadOnly) != 0) == meter);
+            if(IsModParam(info.id)) {
+                // The step count the host sees is the one the modulation uses,
+                // and the default the one a fresh instance has.
+                CHECK(ModSettingSteps(ModSettingOf(info.id)) == mod[i].steps);
+                CHECK(kDefaults[info.id - kFirstParam] == mod[i].default_value);
+            }
+        }
+        // Sources and shapes by name; typed by name in any case or by number.
+        const ParamID source = ModSourceParam(kModTargetBrightness);
+        for(int choice = 0; choice < kModSourceCount; ++choice) {
+            const double value = ModStepNormalized(choice, kModSourceCount - 1);
+            CHECK(Text(*controller, source, value) == kModSourceNames[choice]);
+            CHECK(controller->normalizedParamToPlain(source, value) == choice);
+            CHECK(controller->plainParamToNormalized(source, choice) == value);
+        }
+        CHECK(Text(*controller, source, 0.0) == "None" && Text(*controller, source, 1.0) == "Aftertouch");
+        CHECK(Text(*controller, ModParam(kModLfo2Shape), 1.0) == "Saw");
+        CHECK(Text(*controller, ModParam(kModMixMode), 0.0) == "Sum"
+              && Text(*controller, ModParam(kModMixMode), 1.0) == "Product");
+        ParamValue typed = 0.3;
+        CHECK(Typed(*controller, source, " lfo 2 ", typed)
+              && typed == ModStepNormalized(2, kModSourceCount - 1));
+        CHECK(Typed(*controller, source, "9", typed) && typed == 1.0);
+        CHECK(Typed(*controller, ModParam(kModLfo1Shape), "TRIANGLE", typed)
+              && typed == ModStepNormalized(1, 3));
+        typed = 0.3;
+        for(const char* text : {"0", "10", "1.5", "LFO", "LFO 3", "-1"})
+            CHECK(!Typed(*controller, source, text, typed) && typed == 0.3);
+        // Depth: -100 to +100 %, none in the middle.
+        const ParamID depth = ModDepthParam(kModTargetBrightness);
+        CHECK(Text(*controller, depth, 0.0) == "-100" && Text(*controller, depth, 0.5) == "0"
+              && Text(*controller, depth, 0.7) == "40" && Text(*controller, depth, 1.0) == "100");
+        CHECK(Typed(*controller, depth, "-40 %", typed) && std::fabs(typed - 0.3) < 1e-12);
+        CHECK(Typed(*controller, depth, "250", typed) && typed == 1.0);
+        CHECK(ModDepth(0.5) == 0.0 && ModDepth(0.0) == -1.0 && ModDepth(1.0) == 1.0);
+        // A rate is a frequency, or a note value while its Sync is on.
+        const ParamID rate = ModParam(kModLfo1Rate), sync = ModParam(kModLfo1Sync);
+        CHECK(Text(*controller, rate, 0.5) == "1.00 Hz" && Text(*controller, rate, 0.0) == "0.05 Hz"
+              && Text(*controller, rate, 1.0) == "20.00 Hz");
+        CHECK(Typed(*controller, rate, "2 Hz", typed) && std::fabs(ModRateHz(typed) - 2.0) < 1e-9);
+        CHECK(Typed(*controller, rate, "0,5", typed) && std::fabs(ModRateHz(typed) - 0.5) < 1e-9);
+        typed = 0.3;
+        CHECK(!Typed(*controller, rate, "1/4", typed) && typed == 0.3);
+        CHECK(controller->setParamNormalized(sync, 1.0) == kResultOk);
+        CHECK(Text(*controller, rate, 0.5) == "1/4" && Text(*controller, rate, 0.0) == "8 bars"
+              && Text(*controller, rate, 1.0) == "1/32");
+        // The other rates keep their own reading.
+        CHECK(Text(*controller, ModParam(kModLfo2Rate), 0.5) == "1.00 Hz"
+              && Text(*controller, ModParam(kModSampleHoldRate), 0.5) == "1.00 Hz");
+        for(int division = 0; division < kModDivisionCount; ++division) {
+            CHECK(Typed(*controller, rate, kModDivisionNames[division], typed)
+                  && ModDivisionIndex(typed) == division);
+            CHECK(Text(*controller, rate, typed) == kModDivisionNames[division]);
+        }
+        typed = 0.3;
+        CHECK(!Typed(*controller, rate, "2 Hz", typed) && typed == 0.3);
+        CHECK(controller->setParamNormalized(sync, 0.0) == kResultOk);
+        CHECK(Text(*controller, rate, 0.5) == "1.00 Hz");
+        CHECK(controller->setParamNormalized(ModParam(kModSampleHoldSync), 1.0) == kResultOk);
+        CHECK(Text(*controller, ModParam(kModSampleHoldRate), 0.5) == "1/4"
+              && Text(*controller, rate, 0.5) == "1.00 Hz");
+        CHECK(controller->setParamNormalized(ModParam(kModSampleHoldSync), 0.0) == kResultOk);
+        // The envelope's times.
+        const ParamID attack = ModParam(kModEnvAttack);
+        CHECK(Text(*controller, attack, 0.0) == "1.0 ms" && Text(*controller, attack, 0.5) == "100 ms"
+              && Text(*controller, attack, 1.0) == "10.00 s");
+        CHECK(Typed(*controller, attack, "250 ms", typed)
+              && std::fabs(ModTimeSeconds(typed) - 0.25) < 1e-9);
+        CHECK(Typed(*controller, attack, "2 s", typed)
+              && std::fabs(ModTimeSeconds(typed) - 2.0) < 1e-9);
+        CHECK(Typed(*controller, attack, "40", typed)
+              && std::fabs(ModTimeSeconds(typed) - 0.04) < 1e-9);
+        CHECK(Text(*controller, ModParam(kModEnvSustain), 0.5) == "50");
+        CHECK(Text(*controller, kParamModWheel, 1.0) == "100");
     }
 
     // Tune in whole semitones, the default: shown, typed and sounding so.
@@ -1731,8 +2949,14 @@ void TestController() {
         CHECK(!ParseTypedNumber(text, "st", value));
         CHECK(value == 7.0);
         for(int i = 0; i < kParamCount; ++i) {
+            const ParamID param = kFirstParam + static_cast<ParamID>(i);
+            // "5 s" is five seconds for the envelope's times, and only there.
+            if(std::string(text) == "5 s"
+               && (param == ModParam(kModEnvAttack) || param == ModParam(kModEnvDecay)
+                   || param == ModParam(kModEnvRelease)))
+                continue;
             ParamValue normalized = 0.123;
-            CHECK(!Typed(*controller, kFirstParam + static_cast<ParamID>(i), text, normalized));
+            CHECK(!Typed(*controller, param, text, normalized));
             CHECK(normalized == 0.123);
         }
     }
@@ -1764,7 +2988,8 @@ void TestController() {
         {kPitchBend, kParamPitchBend}, {20, kParamTune},     {21, kParamStructure},
         {22, kParamBrightness},        {23, kParamDamping},  {24, kParamPosition},
         {25, kParamExcitation},        {28, kParamModel},    {33, kParamVolume},
-        {74, kParamFilter}};
+        {74, kParamFilter},            {kCtrlModWheel, kParamModWheel},
+        {kAfterTouch, kParamAftertouch}}; // the last two since 0.4.0, for the modulation
     for(int16 channel = 0; channel < 16; ++channel) {
         for(const auto& [number, param] : map) {
             ParamID id = 0;
@@ -1780,7 +3005,7 @@ void TestController() {
                                                            static_cast<CtrlNumber>(number), id)
                       == kResultTrue;
         }
-        CHECK(mapped == 10); // none of the firmware's reverb or polyphony controllers
+        CHECK(mapped == 12); // none of the firmware's reverb or polyphony controllers
         for(int number = 0; number < kCountCtrlNumber; ++number) { // and none for the voices
             ParamID assigned = 0;
             if(mapping->getMidiControllerAssignment(0, channel, static_cast<CtrlNumber>(number),
@@ -1789,7 +3014,7 @@ void TestController() {
                 CHECK(assigned != kParamPolyphony);
         }
         ParamID id = 0;
-        for(const int unused : {26, 27, 29, 30, 31, 32, 1, 7, 64})
+        for(const int unused : {26, 27, 29, 30, 31, 32, 2, 7, 64, int{kCtrlPolyPressure}})
             CHECK(mapping->getMidiControllerAssignment(0, channel,
                                                        static_cast<CtrlNumber>(unused), id)
                   != kResultTrue);
@@ -1801,13 +3026,21 @@ void TestController() {
     mapping->release();
 
     // The controller takes over what the processor saved; the pitch wheel
-    // returns to its centre on both sides.
+    // returns to its centre on both sides, the mod wheel and the aftertouch
+    // to rest.
     {
         PluginHost host({48000.0, 2048, false, kRealtime});
-        const std::vector<double> values = {0.1, 0.2, 0.3, 0.4, 0.55, 0.6, 0.8, 0.7, 0.35, 1.0,
-                                            0.5};
+        const std::vector<double> values =
+            WithModulation({0.1, 0.2, 0.3, 0.4, 0.55, 0.6, 0.8, 0.7, 0.35, 1.0, 0.5},
+                           {{kModLfo1Sync, 1.0},
+                            {kModLfo1Rate, 0.5},
+                            {kModEnvRelease, 0.9},
+                            {ModTargetSource(kModTargetTune), 1.0},
+                            {ModTargetDepth(kModTargetTune), 0.125}});
         CHECK(LoadState(*host.processor, MakeState(kStateVersion, values)) == kResultOk);
         CHECK(controller->setParamNormalized(kParamPitchBend, 0.9) == kResultOk);
+        CHECK(controller->setParamNormalized(kParamModWheel, 0.8) == kResultOk);
+        CHECK(controller->setParamNormalized(kParamAftertouch, 0.7) == kResultOk);
         const auto load = [&](const std::vector<char>& bytes) {
             MemoryStream stream;
             int32 written = 0;
@@ -1825,6 +3058,18 @@ void TestController() {
                       kFirstParam + static_cast<ParamID>(kSavedIndex[static_cast<std::size_t>(i)]))
                   == values[static_cast<std::size_t>(i)]);
         CHECK(controller->getParamNormalized(kParamPitchBend) == kDefaultPitchBend);
+        CHECK(controller->getParamNormalized(kParamModWheel) == kDefaultModWheel
+              && controller->getParamNormalized(kParamAftertouch) == kDefaultAftertouch);
+        // The rate of LFO 1 reads as the state's Sync has it.
+        CHECK(Text(*controller, ModParam(kModLfo1Rate), 0.5) == "1/4");
+        // A state of version 3 brings the modulation back to its start.
+        CHECK(load(MakeState(3, {0.1, 0.2, 0.3, 0.4, 0.55, 0.6, 0.8, 0.7, 0.35, 1.0, 0.5}))
+              == kResultOk);
+        for(int setting = 0; setting < kModParamCount; ++setting)
+            CHECK(controller->getParamNormalized(ModParam(static_cast<unsigned>(setting)))
+                  == ModSettingDefault(static_cast<unsigned>(setting)));
+        CHECK(Text(*controller, ModParam(kModLfo1Rate), 0.5) == "1.00 Hz");
+        CHECK(load(saved) == kResultOk);
         // Damaged: nothing changes, the pitch wheel included.
         CHECK(controller->setParamNormalized(kParamPitchBend, 0.9) == kResultOk);
         std::vector<double> broken = values;
@@ -1843,9 +3088,11 @@ void TestController() {
     }
 
     // The controller's own state: the window's zoom, whether the keyboard
-    // shows, and (version 2) where its octave keys have put it.
+    // shows, (version 2) where its octave keys have put it, and (version 3)
+    // which page the window shows.
     constexpr int32 kNone = -1000;
-    const auto window_state = [](int32 version, double zoom, int keyboard, int32 transpose) {
+    const auto window_state = [](int32 version, double zoom, int keyboard, int32 transpose,
+                                 int32 page = -1000) { // kNone
         auto stream = owned(new MemoryStream());
         int32 written = 0;
         stream->write(&version, sizeof(version), &written);
@@ -1856,14 +3103,19 @@ void TestController() {
         }
         if(transpose != kNone)
             stream->write(&transpose, sizeof(transpose), &written);
+        if(page != kNone) {
+            int8 byte = static_cast<int8>(page);
+            stream->write(&byte, sizeof(byte), &written);
+        }
         int64 start = 0;
         stream->seek(0, IBStream::kIBSeekSet, &start);
         return stream;
     };
-    const auto is = [&](double zoom, bool keyboard, int32 transpose) {
+    const auto is = [&](double zoom, bool keyboard, int32 transpose, int page = 0) {
         MemoryStream state;
         CHECK(controller->getState(&state) == kResultOk);
-        CHECK(state.getSize() == 4 + 8 + 1 + 4);
+        CHECK(state.getSize() == 4 + 8 + 1 + 4 + 1 && kControllerStateVersion == 3);
+        CHECK(state.getData()[17] == page && controller->WindowSettings().page == page);
         int32 version = 0, saved_transpose = 0;
         double saved_zoom = 0.0;
         std::memcpy(&version, state.getData(), sizeof(version));
@@ -1876,13 +3128,20 @@ void TestController() {
     CHECK(is(1.0, true, -12)); // keyboard shown by default, at C3..C5
     CHECK(controller->setState(window_state(2, 1.5, 0, 24)) == kResultOk);
     CHECK(is(1.5, false, 24));
+    CHECK(controller->setState(window_state(3, 1.25, 1, 12, 1)) == kResultOk);
+    CHECK(is(1.25, true, 12, 1)); // the modulation's page
+    // Version 2 has no page: the window shows the engine's again.
+    CHECK(controller->setState(window_state(2, 1.5, 0, 24)) == kResultOk);
+    CHECK(is(1.5, false, 24, 0));
     // Version 1 has no transposition: the keyboard starts at C3..C5 again.
     CHECK(controller->setState(window_state(1, 10.0, 1, kNone)) == kResultOk);
     CHECK(is(kMaxEditorZoom, true, -12)); // finite but out of range: pulled in
     CHECK(controller->setState(window_state(2, 0.01, 0, -24)) == kResultOk);
     CHECK(is(kMinEditorZoom, false, -24));
     for(const auto& bad :
-        {window_state(3, 1.5, 1, 0), window_state(0, 1.5, 1, kNone), window_state(1, 1.5, -1, kNone),
+        {window_state(4, 1.5, 1, 0, 0), window_state(3, 1.5, 1, 0), window_state(3, 1.5, 1, 0, 2),
+         window_state(3, 1.5, 1, 0, -1), window_state(3, 1.5, 1, 0, 255),
+         window_state(0, 1.5, 1, kNone), window_state(1, 1.5, -1, kNone),
          window_state(2, 1.5, 1, kNone), window_state(2, 1.5, 1, 6), window_state(2, 1.5, 1, 36),
          window_state(2, 1.5, 1, -36),
          window_state(1, std::numeric_limits<double>::quiet_NaN(), 1, kNone),
@@ -1899,8 +3158,9 @@ void TestController() {
     CHECK(!controller->PlayNote(60));
     CHECK(!controller->PlayNote(-1) && !controller->PlayNote(128));
     controller->terminate();
-    std::printf("controller: twelve parameters, value texts, strict typed values (\"+-5\" "
-                "refused), model step rule shared with the engine, MIDI map, states\n");
+    std::printf("controller: 53 parameters (twelve of the instrument, 34 of the modulation, "
+                "wheel, aftertouch, five meters), value texts, strict typed values (\"+-5\" "
+                "refused), step rules shared with engine and modulation, MIDI map, states\n");
 }
 
 // --- Window geometry ----------------------------------------------------------
@@ -2165,8 +3425,6 @@ int ChildWindows(HWND parent) {
 
 void TestEditorInWindow() {
     using VSTGUI::CRect;
-    moduleHandle = GetModuleHandleW(nullptr);
-    CHECK(InitModule()); // what a plug-in's DLL entry does: sets up VSTGUI
     const auto make_parent = [] {
         HWND window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 2400, 1400, nullptr,
                                       nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -2301,6 +3559,169 @@ void TestEditorInWindow() {
     knob->endEdit();
     CHECK(kinds() == "bpe");
     handler.edits.clear();
+
+    // The modulation inputs: a ring at each of the five knobs, at the rate of
+    // each LFO and two in the mixer. Picking a source and setting a depth are
+    // edits like the others; automation shows without one.
+    {
+        using VSTGUI::CPoint;
+        for(int ring = 0; ring < Editor::kRingCount; ++ring)
+            CHECK(editor->RingView(ring) != nullptr && editor->ShownModSource(ring) == 0
+                  && editor->ShownModDepth(ring) == 0.0);
+        CHECK(editor->RingView(-1) == nullptr && editor->RingView(Editor::kRingCount) == nullptr);
+        // The mixer cannot listen to itself; every other input can.
+        CHECK(editor->RingView(Editor::kRingMixA)->Offered().size() == kModSourceCount - 1
+              && editor->RingView(Editor::kRingMixB)->Offered().size() == kModSourceCount - 1
+              && editor->RingView(kModTargetTune)->Offered().size() == kModSourceCount);
+        ModKnob* brightness = editor->TargetKnob(kModTargetBrightness);
+        CHECK(brightness != nullptr && brightness == editor->KnobOf(kParamBrightness));
+        CHECK(editor->TargetKnob(kModTargetCount) == nullptr && !brightness->ModShown());
+        const ParamID source = ModSourceParam(kModTargetBrightness);
+        const ParamID depth = ModDepthParam(kModTargetBrightness);
+        editor->ChooseModSource(kModTargetBrightness, static_cast<int>(ModSource::Lfo1));
+        CHECK(kinds() == "bpe" && handler.edits[1].id == source
+              && handler.edits[1].value == SourceValue(ModSource::Lfo1));
+        CHECK(editor->ShownModSource(kModTargetBrightness) == 1 && !brightness->ModShown());
+        handler.edits.clear();
+        editor->SetModDepth(kModTargetBrightness, 0.4);
+        CHECK(kinds() == "bpe" && handler.edits[1].id == depth
+              && handler.edits[1].value == ModDepthNormalized(0.4));
+        CHECK(std::fabs(editor->ShownModDepth(kModTargetBrightness) - 0.4) < 1e-12);
+        // An LFO swings both ways: the arc on the knob reaches 40 % of its
+        // travel to either side.
+        CHECK(brightness->ModShown() && std::fabs(brightness->ModLow() + 0.4) < 1e-12
+              && std::fabs(brightness->ModHigh() - 0.4) < 1e-12);
+        editor->ChooseModSource(kModTargetBrightness, kModSourceCount);
+        editor->ChooseModSource(Editor::kRingCount, 1);
+        editor->SetModDepth(-1, 0.5);
+        CHECK(kinds() == "bpe");
+        handler.edits.clear();
+        // The wheel pushes one way only, the way of the depth.
+        CHECK(controller->setParamNormalized(source, SourceValue(ModSource::Wheel)) == kResultOk);
+        CHECK(editor->ShownModSource(kModTargetBrightness) == static_cast<int>(ModSource::Wheel));
+        CHECK(brightness->ModLow() == 0.0 && std::fabs(brightness->ModHigh() - 0.4) < 1e-12);
+        CHECK(controller->setParamNormalized(depth, ModDepthNormalized(-0.25)) == kResultOk);
+        CHECK(std::fabs(brightness->ModLow() + 0.25) < 1e-12 && brightness->ModHigh() == 0.0);
+        // Tune: twelve of its 48 semitones at 100 %.
+        CHECK(controller->setParamNormalized(ModSourceParam(kModTargetTune),
+                                             SourceValue(ModSource::Wheel))
+              == kResultOk);
+        CHECK(controller->setParamNormalized(ModDepthParam(kModTargetTune), 1.0) == kResultOk);
+        CHECK(std::fabs(editor->TargetKnob(kModTargetTune)->ModHigh() - 0.25) < 1e-12);
+        CHECK(controller->setParamNormalized(ModSourceParam(kModTargetTune), 0.0) == kResultOk);
+        CHECK(!editor->TargetKnob(kModTargetTune)->ModShown());
+        // What the processor reports is the dot on the arc.
+        CHECK(brightness->ModValue() == -1.0);
+        CHECK(controller->setParamNormalized(MeterParam(kModTargetBrightness), 0.62) == kResultOk);
+        CHECK(brightness->ModValue() == 0.62);
+        CHECK(handler.edits.empty());
+        // The ring moved the way the mouse moves it. One notch of the wheel
+        // is 1 %; a drag of 50 pixels upwards is 50 %; Ctrl and a click is none.
+        ModRing* ring = editor->RingView(kModTargetBrightness);
+        VSTGUI::MouseWheelEvent wheel;
+        wheel.deltaY = 1.0;
+        ring->onMouseWheelEvent(wheel);
+        CHECK(kinds() == "bpe" && handler.edits[1].id == depth);
+        CHECK(std::fabs(ModDepth(handler.edits[1].value) + 0.24) < 1e-12 && wheel.consumed);
+        handler.edits.clear();
+        VSTGUI::MouseDownEvent down(CPoint(5, 100), VSTGUI::MouseButton::Left);
+        ring->onMouseDownEvent(down);
+        VSTGUI::MouseMoveEvent small(CPoint(6, 99), VSTGUI::MouseButton::Left);
+        ring->onMouseMoveEvent(small);
+        CHECK(handler.edits.empty()); // within a click's slack: no drag yet
+        VSTGUI::MouseMoveEvent move(CPoint(5, 50), VSTGUI::MouseButton::Left);
+        ring->onMouseMoveEvent(move);
+        ring->onMouseMoveEvent(move); // the same place again: no second value
+        VSTGUI::MouseUpEvent up(CPoint(5, 50), VSTGUI::MouseButton::Left);
+        ring->onMouseUpEvent(up);
+        CHECK(kinds() == "bpe" && std::fabs(ModDepth(handler.edits[1].value) - 0.26) < 1e-12);
+        CHECK(std::fabs(ring->Depth() - 0.26) < 1e-12);
+        handler.edits.clear();
+        VSTGUI::MouseDownEvent reset(CPoint(5, 100), VSTGUI::MouseButton::Left);
+        reset.modifiers.add(VSTGUI::ModifierKey::Control);
+        ring->onMouseDownEvent(reset);
+        CHECK(kinds() == "bpe" && handler.edits[1].value == 0.5 && ring->Depth() == 0.0);
+        CHECK(!brightness->ModShown()); // a source without a depth moves nothing
+        ring->onMouseDownEvent(reset); // none already: nothing to tell
+        CHECK(kinds() == "bpe");
+        handler.edits.clear();
+        CHECK(controller->setParamNormalized(source, 0.0) == kResultOk);
+
+        // The pages: the engine's knobs or the modulation's sources.
+        CHECK(editor->Page() == kEditorPageEngine && editor->PageShown(kEditorPageEngine)
+              && !editor->PageShown(kEditorPageModulation));
+        editor->SetPage(kEditorPageModulation);
+        CHECK(editor->PageShown(kEditorPageModulation) && !editor->PageShown(kEditorPageEngine));
+        CHECK(controller->WindowSettings().page == kEditorPageModulation);
+        editor->SetPage(7);
+        CHECK(editor->Page() == kEditorPageModulation);
+        // The page is no musical parameter either.
+        CHECK(handler.edits.empty());
+        // A switch of the page, and a rate that becomes a note value with it.
+        const ParamID rate = ModParam(kModLfo1Rate), sync = ModParam(kModLfo1Sync);
+        VSTGUI::CKnob* rate_knob = editor->KnobOf(rate);
+        CHECK(rate_knob != nullptr && editor->KnobOf(sync) == nullptr);
+        CHECK(editor->ShownKnobValue(rate) == static_cast<float>(kModDefaultRate1));
+        editor->SetModSwitch(sync, true);
+        CHECK(kinds() == "bpe" && handler.edits[1].id == sync && handler.edits[1].value == 1.0);
+        editor->SetModSwitch(rate, true); // no switch
+        CHECK(kinds() == "bpe");
+        handler.edits.clear();
+        rate_knob->beginEdit();
+        rate_knob->setValue(0.31f);
+        rate_knob->valueChanged();
+        rate_knob->endEdit();
+        const double division = ModDivisionNormalized(ModDivisionIndex(0.31f));
+        CHECK(kinds() == "bpe" && handler.edits[1].value == division);
+        CHECK(editor->ShownKnobValue(rate) == static_cast<float>(division));
+        handler.edits.clear();
+        // A list of the page lands on its steps.
+        VSTGUI::CKnob* shape = editor->KnobOf(ModParam(kModLfo2Shape));
+        CHECK(shape != nullptr);
+        shape->beginEdit();
+        shape->setValue(0.6f);
+        shape->valueChanged();
+        shape->endEdit();
+        CHECK(kinds() == "bpe" && handler.edits[1].value == ModStepNormalized(2, 3));
+        handler.edits.clear();
+        // The mixer's inputs and its mode.
+        editor->ChooseModSource(Editor::kRingMixA, static_cast<int>(ModSource::Lfo2));
+        editor->SetModSwitch(ModParam(kModMixMode), true);
+        CHECK(kinds() == "bpebpe" && handler.edits[1].id == ModParam(kModMixASource)
+              && handler.edits[4].id == ModParam(kModMixMode));
+        CHECK(editor->ShownModSource(Editor::kRingMixA) == static_cast<int>(ModSource::Lfo2));
+        handler.edits.clear();
+        editor->SetPage(kEditorPageEngine);
+        CHECK(editor->PageShown(kEditorPageEngine) && !editor->PageShown(kEditorPageModulation));
+        CHECK(controller->WindowSettings().page == kEditorPageEngine && handler.edits.empty());
+        // While synchronised a rate moves one note value per step of the
+        // wheel (TC-R19). `sync` is on here.
+        CHECK(editor->KnobOf(rate)->getWheelInc() == 1.0f / static_cast<float>(kModDivisionCount));
+        CHECK(controller->setParamNormalized(sync, 0.0) == kResultOk);
+        CHECK(editor->KnobOf(rate)->getWheelInc() == 0.01f);
+        // A page that goes, by the button or by a loaded project, ends the
+        // edits that are open on it (TC-R22).
+        for(const bool by_project : {false, true}) {
+            handler.edits.clear();
+            editor->KnobOf(kParamDamping)->beginEdit();
+            if(by_project) {
+                EditorSettings other = editor->Settings();
+                other.page = kEditorPageModulation;
+                editor->ApplySettings(other);
+            } else {
+                editor->SetPage(kEditorPageModulation);
+            }
+            CHECK(handler.edits.size() == 2 && handler.edits[0].kind == 'b'
+                  && handler.edits[1].kind == 'e' && handler.edits[1].id == kParamDamping);
+            editor->SetPage(kEditorPageEngine);
+        }
+        handler.edits.clear();
+        const ParamID back[] = {sync, ModParam(kModMixMode), ModParam(kModMixASource),
+                                ModParam(kModLfo2Shape)};
+        for(const ParamID id : back)
+            CHECK(controller->setParamNormalized(id, 0.0) == kResultOk);
+        CHECK(controller->setParamNormalized(rate, kModDefaultRate1) == kResultOk);
+    }
 
     // KEYS off, host agrees: the window changes only once the host has agreed.
     int requests = host.requests;
@@ -2464,7 +3885,6 @@ void TestEditorInWindow() {
     controller->terminate();
     DestroyWindow(parent);
     DestroyWindow(second_parent);
-    DeinitModule();
     std::printf("editor in a window: shows automation, asks before resizing, refusals change "
                 "nothing, two views, reopening, scale before and after opening, dropped "
                 "windows forgotten\n");
@@ -2474,6 +3894,8 @@ void TestEditorInWindow() {
 
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0); // progress survives a crash
+    moduleHandle = GetModuleHandleW(nullptr);
+    CHECK(InitModule()); // what a plug-in's DLL entry does: sets up VSTGUI
     TestAgainstFirmware();
     TestBlockSizes();
     TestNoteHandling();
@@ -2486,11 +3908,17 @@ int main() {
     TestActivationAndRateChange();
     TestState();
     TestPolyphony();
+    TestModulationSound();
+    TestModulationTargets();
+    TestModulationPerformance();
+    TestModulationReview();
+    TestModulationReview2();
     TestController();
     TestTuneRounding();
     TestViewLayout();
     TestEditorResize();
     TestEditorInWindow();
+    DeinitModule();
     std::printf("PASS\n");
     return 0;
 }

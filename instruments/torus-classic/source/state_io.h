@@ -25,11 +25,19 @@ inline bool WriteSavedValues(Steinberg::IBStream* state, const SavedValues& valu
     return true;
 }
 
-// A state of version 1 (0.1.x) in today's terms: Damping mirrored, the filter
-// open, free tuning on exactly if the saved Tune is no whole semitone, and
-// four voices.
-inline SavedValues FromVersion1(const std::array<double, kStateV1Values>& old) {
+// Every saved parameter at its default.
+inline SavedValues DefaultSavedValues() {
     SavedValues values{};
+    for(std::size_t i = 0; i < values.size(); ++i)
+        values[i] = kDefaults[static_cast<std::size_t>(kSavedIndex[i])];
+    return values;
+}
+
+// A state of version 1 (0.1.x) in today's terms: Damping mirrored, the filter
+// open, free tuning on exactly if the saved Tune is no whole semitone, four
+// voices and no modulation.
+inline SavedValues FromVersion1(const std::array<double, kStateV1Values>& old) {
+    SavedValues values = DefaultSavedValues();
     for(int i = 0; i < kStateV1Values; ++i)
         values[i] = old[i];
     values[Index(kParamDamping)] = 1.0 - old[Index(kParamDamping)];
@@ -42,8 +50,9 @@ inline SavedValues FromVersion1(const std::array<double, kStateV1Values>& old) {
 
 // Reads and checks a whole state. False, with `values` untouched, for an
 // unknown version, a state cut short, or a value that is not a finite number
-// from 0 to 1. The model, the tuning switch and the number of voices come
-// back as the value of the step they fall on.
+// from 0 to 1. The model, the tuning switch, the number of voices and the
+// modulation's lists and switches come back as the value of the step they
+// fall on; a mixer input set to the mixer comes back without a source.
 inline bool ReadSavedValues(Steinberg::IBStream* state, SavedValues& values) {
     Steinberg::IBStreamer stream(state, kLittleEndian);
     Steinberg::int32 version = 0;
@@ -61,8 +70,10 @@ inline bool ReadSavedValues(Steinberg::IBStream* state, SavedValues& values) {
         read = FromVersion1(old);
     } else {
         // Version 2 ends before the number of voices: four, as it was then.
-        const int count = version == 2 ? kStateV2Values : kSavedParamCount;
-        read[kSavedPolyphony] = kDefaultPolyphony;
+        // Version 3 ends before the modulation: none.
+        const int count = version == 2 ? kStateV2Values
+                                       : (version == 3 ? kStateV3Values : kSavedParamCount);
+        read = DefaultSavedValues();
         for(int i = 0; i < count; ++i)
             if(!read_value(read[static_cast<std::size_t>(i)]))
                 return false;
@@ -71,6 +82,13 @@ inline bool ReadSavedValues(Steinberg::IBStream* state, SavedValues& values) {
     model = ModelNormalized(ModelIndex(model));
     read[kSavedTuneFree] = IsOn(read[kSavedTuneFree]) ? 1.0 : 0.0;
     read[kSavedPolyphony] = PolyphonyNormalized(PolyphonyIndex(read[kSavedPolyphony]));
+    for(int setting = 0; setting < kModParamCount; ++setting) {
+        const int steps = ModSettingSteps(static_cast<unsigned>(setting));
+        double& value = read[static_cast<std::size_t>(kSavedModFirst + setting)];
+        if(steps > 0)
+            value = AcceptedValue(ModParam(static_cast<unsigned>(setting)),
+                                  ModStepNormalized(ModStepIndex(value, steps), steps));
+    }
     values = read;
     return true;
 }
@@ -78,6 +96,11 @@ inline bool ReadSavedValues(Steinberg::IBStream* state, SavedValues& values) {
 static_assert(kSavedIndex[kSavedFilter] == Index(kParamFilter)
               && kSavedIndex[kSavedTuneFree] == Index(kParamTuneFree)
               && kSavedIndex[kSavedPolyphony] == Index(kParamPolyphony));
-static_assert(kStateV2Values == kSavedPolyphony && kStateV1Values == kSavedFilter);
+static_assert(kStateV2Values == kSavedPolyphony && kStateV1Values == kSavedFilter
+              && kStateV3Values == kSavedModFirst);
+static_assert(kSavedIndex[kSavedModFirst] == Index(kParamModFirst)
+              && kSavedIndex[kSavedParamCount - 1] == Index(ModDepthParam(kModTargetCount - 1))
+              && kSavedModFirst + kModParamCount == kSavedParamCount);
+static_assert(kModTargetCount <= kModMaxTargets);
 
 } // namespace torus_classic

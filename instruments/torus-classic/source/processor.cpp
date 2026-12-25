@@ -47,6 +47,8 @@ bool DirectControl(int index, double value, Control& control, float& engine_valu
 
 Processor::Processor() {
     setControllerClass(kControllerUID);
+    // What ReadTransport() reads. A host may leave out what is not asked for.
+    processContextRequirements.needTempo().needProjectTimeMusic().needTransportState();
 }
 
 tresult PLUGIN_API Processor::initialize(FUnknown* context) {
@@ -101,6 +103,32 @@ void Processor::Restart(const ParameterState::Values& values) {
     // loaded meanwhile cannot mix into it.
     adapter_.Reset();
     engine_.Reset(DryEngine::kDefaultSeed);
+    // The modulation from its start: phases at 0, the envelope at rest, the
+    // same sample & hold sequence, no key held, the song stopped. So a
+    // project renders the same every time.
+    bridge_.ResetModulation();
+    midi_held_.reset();
+    numbered_count_ = 0;
+    overflow_id_.fill(-1);
+    overflow_count_ = 0;
+    screen_held_.reset();
+    gate_sent_ = false;
+    tempo_sent_ = kModDefaultTempo;
+    playing_sent_ = false;
+    song_clock_ = 0.0;
+    song_samples_ = 0;
+    block_count_ = 0;
+    block_position_ = 0.0;
+    block_samples_ = 0;
+    drift_blocks_ = 0;
+    meter_sent_.fill(-1.0f); // no value: the window hears the first one
+    meter_wait_ = 0;
+    for(int setting = 0; setting < kModParamCount; ++setting)
+        bridge_.JumpModSetting(static_cast<unsigned>(setting),
+                               values[static_cast<std::size_t>(
+                                   Index(ModParam(static_cast<unsigned>(setting))))]);
+    bridge_.JumpWheel(values[Index(kParamModWheel)]);
+    bridge_.JumpAftertouch(values[Index(kParamAftertouch)]);
     for(int i = 0; i < kParamCount; ++i) {
         Control control;
         float engine_value;
@@ -152,12 +180,22 @@ void Processor::QueueParameter(int32 offset, ParamID id, double value) {
     if(id < kFirstParam || id >= kFirstParam + kParamCount)
         return;
     const int index = static_cast<int>(id - kFirstParam);
-    value = Clamp01(value);
+    value = AcceptedValue(id, Clamp01(value));
     state_.Write(index, value);
     Control control;
     float engine_value;
     if(DirectControl(index, value, control, engine_value)) {
         adapter_.AddEvent(offset, ControlEvent(control, engine_value));
+        return;
+    }
+    if(IsModParam(id)) {
+        // An input that was off, however briefly, shows its value anew: the
+        // window has taken the dot away and hears nothing of a value that is
+        // the one it heard last.
+        for(int target = 0; target < kModTargetCount; ++target)
+            if(id == ModParam(ModTargetSource(target)) || id == ModDepthParam(target))
+                meter_sent_[static_cast<std::size_t>(target)] = -1.0f;
+        adapter_.AddEvent(offset, ModSettingEvent(ModSettingOf(id), value));
         return;
     }
     switch(id) {
@@ -178,6 +216,10 @@ void Processor::QueueParameter(int32 offset, ParamID id, double value) {
         case kParamPolyphony:
             adapter_.AddEvent(offset,
                               PolyphonyEvent(static_cast<unsigned>(PolyphonyVoices(value))));
+            break;
+        case kParamModWheel: adapter_.AddEvent(offset, ModControlEvent(kModWheelControl, value)); break;
+        case kParamAftertouch:
+            adapter_.AddEvent(offset, ModControlEvent(kModAftertouchControl, value));
             break;
         default: break;
     }
@@ -244,6 +286,11 @@ void Processor::ReadKeyboard(IEventList* output) {
         release_held_keys_ = false;
         release_due_ |= held_keys_;
     }
+    // For the envelope's gate: screen keys that have been let go.
+    if(screen_held_.any())
+        for(std::size_t key = 0; key < screen_held_.size(); ++key)
+            if(screen_held_.test(key) && Released(key, screen_strike_[key]))
+                screen_held_.reset(key);
     // First the note-offs: keys the host holds whose screen key has been let
     // go, and those due from earlier blocks. They need no room in the queue,
     // so none is lost; one the host's list has no room for comes next block.
@@ -268,6 +315,10 @@ void Processor::ReadKeyboard(IEventList* output) {
         if(strike.struck <= keyboard_valid_after_)
             continue; // struck before the state that was loaded since
         adapter_.AddEvent(0, NoteEvent(strike.note, strike.velocity));
+        // One let go already is a strike without a held key: the envelope
+        // rises for one quantum, not for as long as the host's block is.
+        screen_held_.set(strike.note, !Released(strike.note, strike.number));
+        screen_strike_[strike.note] = strike.number;
         // Struck again without a release in between: the host's note ends
         // first. If that note-off finds no room, the host keeps the old note
         // until it does, and gets no second note-on for the same key.
@@ -279,27 +330,239 @@ void Processor::ReadKeyboard(IEventList* output) {
         if(Released(strike.note, strike.number)) // let go already: a short tap
             SendKey(output, strike.note, 0);
     }
+    UpdateGate(0);
+}
+
+void Processor::HoldNote(int32 id, int32 channel, int32 pitch) {
+    const auto key = static_cast<std::uint16_t>(std::clamp<int32>(channel, 0, 15) * 128 + pitch);
+    if(id != -1) { // VST3: -1 is "no number", every other value is one
+        for(std::size_t i = 0; i < numbered_count_; ++i)
+            if(numbered_held_[i].id == id && numbered_held_[i].key == key)
+                return; // the same note again
+        if(overflow_id_[key] == id)
+            return; // likewise: it stays where it is, room or not
+        if(numbered_count_ < numbered_held_.size()) {
+            numbered_held_[numbered_count_++] = {id, key};
+            return;
+        }
+        // The last one struck stands for all of its key. It is held for
+        // certain, so its release is still to come.
+        if(overflow_id_[key] == -1)
+            ++overflow_count_;
+        overflow_id_[key] = id;
+        return;
+    }
+    midi_held_.set(key);
+}
+
+bool Processor::EndNote(int32 id, int32 channel, int32 pitch) {
+    if(pitch < 0 || pitch > 127)
+        return false;
+    const auto key = static_cast<std::uint16_t>(std::clamp<int32>(channel, 0, 15) * 128 + pitch);
+    const auto end_numbered = [&](bool any_number) {
+        for(std::size_t i = 0; i < numbered_count_; ++i) {
+            if(numbered_held_[i].key != key || (!any_number && numbered_held_[i].id != id))
+                continue;
+            std::copy(numbered_held_.begin() + i + 1, numbered_held_.begin() + numbered_count_,
+                      numbered_held_.begin() + i);
+            --numbered_count_;
+            return true;
+        }
+        return false;
+    };
+    const auto end_overflow = [&] {
+        if(overflow_id_[key] == -1 || (id != -1 && overflow_id_[key] != id))
+            return false;
+        overflow_id_[key] = -1;
+        --overflow_count_;
+        return true;
+    };
+    // With a number it ends that note, or one that was struck without a
+    // number, never one with another number.
+    if(id != -1 && (end_numbered(false) || end_overflow()))
+        return true;
+    if(midi_held_.test(key)) {
+        midi_held_.reset(key);
+        return true;
+    }
+    // Without a number it ends the oldest note of its channel and pitch.
+    return id == -1 && (end_numbered(true) || end_overflow());
+}
+
+void Processor::UpdateGate(int32 offset) {
+    const bool held =
+        numbered_count_ > 0 || overflow_count_ > 0 || midi_held_.any() || screen_held_.any();
+    if(held == gate_sent_)
+        return;
+    // A control like the others: the last state of a quantum is the one that
+    // counts, and it cannot be lost to a full queue.
+    adapter_.AddEvent(offset, ModControlEvent(kModGateControl, held ? 1.0 : 0.0));
+    gate_sent_ = held;
+}
+
+bool Processor::SongDrifted(double off, double tolerance, int32 num_samples, double& make_good) {
+    if(!(std::fabs(off) > tolerance)) {
+        drift_blocks_ = 0;
+        return false;
+    }
+    if(drift_blocks_ == 0 || (off > 0.0) != (drift_least_ > 0.0)) {
+        drift_blocks_ = 0;
+        drift_samples_ = 0;
+        drift_least_ = off;
+    } else if(std::fabs(off) < std::fabs(drift_least_)) {
+        drift_least_ = off;
+    }
+    drift_samples_ += num_samples;
+    if(++drift_blocks_ < kSongDriftBlocks
+       || static_cast<double>(drift_samples_) < kSongDriftSeconds * adapter_.HostRate())
+        return false;
+    make_good = drift_least_;
+    drift_blocks_ = 0;
+    return true;
+}
+
+void Processor::ReadTransport(const ProcessContext* context, int32 num_samples) {
+    double tempo = kModDefaultTempo, position = 0.0;
+    bool playing = false, tempo_known = false;
+    // Of the host's sample count: whether it shows a jump, and whether it
+    // has run on by just the last block.
+    bool jumped = false, steady = false;
+    if(context) {
+        const int64 count = context->projectTimeSamples;
+        const int64 off = count - song_samples_;
+        if(block_samples_ > 0 && count == block_count_) {
+            // Where the last block began. If the position is there again too,
+            // that block was a whole pass of a loop. If not, the count stands
+            // still while the song plays: a host that does not keep one.
+            const double passed = block_samples_ * tempo_sent_ / (60.0 * adapter_.HostRate());
+            jumped = std::fabs(context->projectTimeMusic - block_position_) < 0.5 * passed;
+        } else {
+            steady = off >= -kSongJumpSamples && off <= kSongJumpSamples;
+            jumped = !steady;
+        }
+        song_samples_ = count + num_samples;
+        if(num_samples > 0) { // a call without samples is no block of the song
+            block_count_ = count;
+            block_position_ = context->projectTimeMusic;
+            block_samples_ = num_samples;
+        }
+        tempo_known = (context->state & ProcessContext::kTempoValid) && context->tempo > 0.0
+                      && std::isfinite(context->tempo);
+        if(tempo_known)
+            tempo = context->tempo;
+        position = context->projectTimeMusic;
+        playing = (context->state & ProcessContext::kPlaying)
+                  && (context->state & ProcessContext::kProjectTimeMusicValid)
+                  && std::isfinite(position);
+    }
+    // As the modulation will have it: the event carries a float.
+    tempo = static_cast<double>(static_cast<float>(tempo));
+    const bool same_tempo = tempo == tempo_sent_;
+    if(!same_tempo) {
+        adapter_.AddEvent(0, ModControlEvent(kModTempoControl, tempo));
+        tempo_sent_ = tempo;
+    }
+    // The position is told when the song starts, when the host's sample count
+    // shows a jump (a seek, a loop), and when it is not where the modulation
+    // counted to: after a jump in a host without such a count, or a tempo that
+    // moved within a block. In between the modulation counts by itself, so
+    // the result does not depend on how the host cuts its blocks. With a
+    // steady count and tempo a small difference is the host's rounding, and
+    // following it would make every block repeat a bit of the song.
+    if(playing) {
+        const double off = position - song_clock_;
+        const double tolerance = kSongResyncSeconds * tempo / 60.0;
+        const bool count_decides = playing_sent_ && steady && same_tempo && tempo_known
+                                   && std::fabs(off) <= kSongCoarseBeats;
+        double tell = position;
+        bool due;
+        if(count_decides) {
+            double make_good = 0.0;
+            due = SongDrifted(off, tolerance, num_samples, make_good);
+            tell = song_clock_ + make_good;
+        } else {
+            due = !playing_sent_ || jumped || !(std::fabs(off) <= tolerance);
+            drift_blocks_ = 0;
+        }
+        if(due) {
+            adapter_.AddEvent(0, SongPositionEvent(tell));
+            song_clock_ = tell;
+        }
+    }
+    if(playing != playing_sent_) {
+        adapter_.AddEvent(0, ModControlEvent(kModPlayingControl, playing ? 1.0 : 0.0));
+        playing_sent_ = playing;
+    }
+    if(playing)
+        song_clock_ += num_samples * tempo / (60.0 * adapter_.HostRate());
+}
+
+void Processor::WriteMeters(ProcessData& data) {
+    meter_wait_ -= data.numSamples;
+    if(meter_wait_ > 0 || !data.outputParameterChanges)
+        return;
+    meter_wait_ = static_cast<int64>(adapter_.HostRate() * kMeterSeconds);
+    for(int target = 0; target < kModTargetCount; ++target) {
+        const auto slot = static_cast<std::size_t>(target);
+        if(!bridge_.Modulated(target)) {
+            // Once it is modulated again the window hears its value anew,
+            // even if it is the one it heard last.
+            meter_sent_[slot] = -1.0f;
+            continue;
+        }
+        const float value = bridge_.ModulatedValue(target);
+        if(std::fabs(value - meter_sent_[slot]) < kMeterStep)
+            continue;
+        int32 index = 0;
+        IParamValueQueue* queue =
+            data.outputParameterChanges->addParameterData(MeterParam(target), index);
+        if(queue && queue->addPoint(std::max<int32>(data.numSamples - 1, 0),
+                                    static_cast<ParamValue>(value), index) == kResultOk)
+            meter_sent_[slot] = value;
+    }
 }
 
 void Processor::ReadEvents(IEventList& events, int32 num_samples) {
     const int32 last = std::max<int32>(num_samples - 1, 0);
     const int32 count = events.getEventCount();
-    int32 previous = 0;
+    int32 previous = 0; // of the strikes alone: a note-off does not move them
     for(int32 i = 0; i < count; ++i) {
         Event event{};
-        if(events.getEvent(i, event) != kResultOk || event.type != Event::kNoteOnEvent)
-            continue; // note-off included: a struck resonator rings until it has decayed
+        if(events.getEvent(i, event) != kResultOk
+           || (event.type != Event::kNoteOnEvent && event.type != Event::kNoteOffEvent))
+            continue;
+        // Offsets outside the block are pulled into it.
+        const int32 inside = std::clamp<int32>(event.sampleOffset, 0, last);
+        // A note-off does not end the sound: a struck resonator rings until
+        // it has decayed. It only lets the key go, for the envelope's gate.
+        const bool on = event.type == Event::kNoteOnEvent && event.noteOn.velocity > 0.0f
+                        && std::isfinite(event.noteOn.velocity);
+        if(!on) {
+            // Velocity 0 is a note-off; NaN is nothing.
+            if(event.type == Event::kNoteOnEvent && !(event.noteOn.velocity == 0.0f))
+                continue;
+            const bool ended =
+                event.type == Event::kNoteOnEvent
+                    ? EndNote(event.noteOn.noteId, event.noteOn.channel, event.noteOn.pitch)
+                    : EndNote(event.noteOff.noteId, event.noteOff.channel, event.noteOff.pitch);
+            // The adapter keeps the gate's own changes in order.
+            if(ended)
+                UpdateGate(inside);
+            continue;
+        }
         // Validate before any rounding or cast.
         const int32 pitch = event.noteOn.pitch;
         const float velocity = event.noteOn.velocity;
-        if(pitch < 0 || pitch > 127 || !(velocity > 0.0f) || !std::isfinite(velocity))
-            continue; // velocity 0 is a note-off; NaN is nothing
+        if(pitch < 0 || pitch > 127)
+            continue;
         const long scaled = std::lround(std::min(velocity, 1.0f) * 127.0f);
-        // Offsets outside the block or running backwards are pulled into order.
-        const int32 offset = std::max(std::clamp<int32>(event.sampleOffset, 0, last), previous);
+        // Strikes running backwards are pulled into order.
+        const int32 offset = std::max(inside, previous);
         previous = offset;
         adapter_.AddEvent(offset, NoteEvent(static_cast<unsigned>(pitch),
                                             static_cast<unsigned>(std::clamp(scaled, 1L, 127L))));
+        HoldNote(event.noteOn.noteId, event.noteOn.channel, pitch);
+        UpdateGate(offset);
     }
 }
 
@@ -352,15 +615,20 @@ tresult PLUGIN_API Processor::process(ProcessData& data) {
         ReadParameterChanges(*data.inputParameterChanges, num_samples);
     // Keyboard notes wait for a block with audio: taken in a parameter flush
     // they would sit in the adapter, past their lifetime, until audio resumes.
-    if(num_samples > 0)
+    // The song time likewise belongs to blocks in which time passes.
+    if(num_samples > 0) {
+        ReadTransport(data.processContext, num_samples);
         ReadKeyboard(data.outputEvents);
+    }
     if(data.inputEvents)
         ReadEvents(*data.inputEvents, num_samples);
 
     // Hosts also call process() without audio, only to deliver parameter
     // changes. They wait in the adapter for the next quantum.
-    if(num_samples > 0)
+    if(num_samples > 0) {
         Render(data);
+        WriteMeters(data);
+    }
     return kResultOk;
 }
 

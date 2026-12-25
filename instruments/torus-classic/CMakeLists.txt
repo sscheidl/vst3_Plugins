@@ -5,11 +5,12 @@
 #   torus_classic_core     hardware-free Torus DSP and its stmlib parts (vendored)
 #   torus_classic_engine   dry instrument: notes, 4 to 16 voices, parameters, output stage
 #   torus_classic_adapter  streaming: sample rate, 12-sample quanta, event time
+#   torus_classic_modulation  LFOs, envelope, sample & hold and their routing
 #   torus_classic_shell    VST3 processor, controller, state, editor
 #
 # Its own version; moduleinfo.json takes it from here. Keep it equal to
 # FULL_VERSION_STR in source/version.h and to components.json.
-project(TorusClassic VERSION 0.3.1 LANGUAGES CXX)
+project(TorusClassic VERSION 0.4.2 LANGUAGES CXX)
 
 # The SDK compiles everything with /fp:fast. The DSP, the adapter and their
 # tests use /fp:precise instead: the engine's guard against non-finite samples
@@ -84,6 +85,17 @@ target_include_directories(torus_classic_adapter PUBLIC adapter)
 target_compile_options(torus_classic_adapter PRIVATE ${TORUS_CLASSIC_FP} /W4 /permissive-)
 set_target_properties(torus_classic_adapter PROPERTIES FOLDER "Torus Classic")
 
+# --- Modulation ---------------------------------------------------------------
+# The sources and inputs that stand in for a module's control voltages. Knows
+# neither the engine nor the adapter nor VST3; the plug-in's bridge puts it
+# between the two.
+add_library(torus_classic_modulation STATIC
+    modulation/modulation.cpp
+    modulation/modulation.h)
+target_include_directories(torus_classic_modulation PUBLIC modulation)
+target_compile_options(torus_classic_modulation PRIVATE ${TORUS_CLASSIC_FP} /W4 /permissive-)
+set_target_properties(torus_classic_modulation PROPERTIES FOLDER "Torus Classic")
+
 # --- Layer 4: the VST3 plug-in ----------------------------------------------
 # Without its factory, so that the tests can drive it in-process.
 add_library(torus_classic_shell STATIC
@@ -109,7 +121,7 @@ target_include_directories(torus_classic_shell PUBLIC source)
 target_compile_options(torus_classic_shell PRIVATE ${TORUS_CLASSIC_FP} /W4 /permissive-)
 target_compile_definitions(torus_classic_shell PUBLIC NOMINMAX)
 target_link_libraries(torus_classic_shell PUBLIC
-    torus_classic_adapter torus_classic_engine sdk vstgui_support)
+    torus_classic_adapter torus_classic_engine torus_classic_modulation sdk vstgui_support)
 set_target_properties(torus_classic_shell PROPERTIES FOLDER "Torus Classic")
 
 # The target name is the name of the bundle and of the binary in it: the
@@ -162,11 +174,16 @@ if(BUILD_TESTING)
         torus_classic_engine torus_classic_reference)
     add_test(NAME torus-classic.engine COMMAND test_torus_classic_engine)
 
+    add_executable(test_torus_classic_modulation tests/test_modulation.cpp tests/test_support.h)
+    target_compile_options(test_torus_classic_modulation PRIVATE ${TORUS_CLASSIC_FP} /W4 /permissive-)
+    target_link_libraries(test_torus_classic_modulation PRIVATE torus_classic_modulation)
+    add_test(NAME torus-classic.modulation COMMAND test_torus_classic_modulation)
+
     add_executable(test_torus_classic_adapter tests/test_adapter.cpp tests/test_support.h)
     target_include_directories(test_torus_classic_adapter PRIVATE source)
     target_compile_options(test_torus_classic_adapter PRIVATE ${TORUS_CLASSIC_FP} /W4 /permissive-)
     target_link_libraries(test_torus_classic_adapter PRIVATE
-        torus_classic_adapter torus_classic_engine)
+        torus_classic_adapter torus_classic_engine torus_classic_modulation)
     add_test(NAME torus-classic.adapter COMMAND test_torus_classic_adapter)
 
     add_executable(test_torus_classic_plugin
@@ -188,9 +205,10 @@ if(BUILD_TESTING)
     add_executable(bench_torus_classic tests/bench.cpp)
     target_include_directories(bench_torus_classic PRIVATE source)
     target_compile_options(bench_torus_classic PRIVATE ${TORUS_CLASSIC_FP} /W4 /permissive-)
-    target_link_libraries(bench_torus_classic PRIVATE torus_classic_adapter torus_classic_engine)
+    target_link_libraries(bench_torus_classic PRIVATE
+        torus_classic_adapter torus_classic_engine torus_classic_modulation)
 
     set_target_properties(torus_classic_reference test_torus_classic_engine
-        test_torus_classic_adapter test_torus_classic_plugin bench_torus_classic
+        test_torus_classic_modulation test_torus_classic_adapter test_torus_classic_plugin bench_torus_classic
         PROPERTIES FOLDER "Torus Classic")
 endif()

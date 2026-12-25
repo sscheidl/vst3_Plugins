@@ -28,6 +28,34 @@ Hosts: **Studio One 7**, **Tracktion Waveform 14**, **Ableton Live 12 Lite**.
 Note per item and host: ok, or what happened. A crash or a hang ends the test
 for that host; note the last step.
 
+## New in 0.4.0 to 0.4.2, to try
+
+The modulation. Nothing of this has been seen or heard by anyone yet: the
+automatic tests check what the controls do and what reaches the engine, not
+how the rings, arcs and the MOD page look or whether the result is musical.
+
+| # | Step | Expected | S1 | Waveform | Live |
+| --- | --- | --- | --- | --- | --- |
+| 10.1 | Open a project saved with 0.3.1 | Sounds as it did; every ring is dim; the lock is now at the lower left of TUNE | | | |
+| 10.2 | Look at the ENG page at 50 %, 100 % and 200 % window size | Eight knobs with names and values; a small ring at the lower right of TUNE, STRUCTURE, BRIGHTNESS, DAMPING, POSITION and none at EXCITATION, FILTER, VOLUME; nothing overlaps, nothing is cut off | | | |
+| 10.3 | Click the ring at BRIGHTNESS, choose LFO 1; drag the ring upwards | A list of nine entries opens below the ring. With a source the ring lights up; dragging grows an arc on the ring, an amber arc appears around the knob and a white dot runs along it; the sound gets brighter and darker once a second | | | |
+| 10.4 | Rest the mouse on that ring; Ctrl+click it; turn the mouse wheel over it | The tooltip reads "Brightness ← LFO 1, +40 %" or the like (the arrow shows as an arrow). Ctrl+click: depth 0, the knob's arc goes, the ring stays lit. Wheel: 1 % per notch | | | |
+| 10.5 | Click **MOD** beside the title, then **ENG** | Five boxes: LFO 1, LFO 2, ENV, S&H, MIX. The window keeps its size; voices, KEYS and the keyboard stay. Nothing overlaps at 50 %, 100 %, 200 % | | | |
+| 10.6 | LFO 1: turn RATE and SHAPE; switch SYNC on and turn RATE again | Free: 0.05 to 20 Hz. With SYNC the value reads as a note value ("1/4", "1/8T", "2 bars") and the knob moves in steps, one per notch of the mouse wheel (since 0.4.1). Each shape is audible on a modulated Brightness | | | |
+| 10.7 | SYNC on, start the song, loop two bars | The modulation is the same in every pass of the loop, and in time with the click, at the song's tempo and not at 120 BPM. Stop: it runs on at the tempo, S&H without a jump (since 0.4.1) | | | |
+| 10.8 | RETRIG on, play single notes | Every note starts the wave at the same point | | | |
+| 10.9 | ENV on Structure, depth +60 %: hold a key, let go; play legato | The knob's dot rises with the key, falls to the sustain level and returns after the release. A second key while the first is held starts the attack again without a jump | | | |
+| 10.10 | S&H on Tune with the lock closed, then open | Closed: random notes of the chromatic scale within an octave around the knob. Open: random pitches in between. SMOOTH glides | | | |
+| 10.11 | MIX: A = LFO 1 at +100 %, B = Wheel at +100 %, mode A x B; MIX on Position | No movement with the wheel down; the wheel fades the LFO in | | | |
+| 10.12 | Wheel and aftertouch of the master keyboard as sources | Both arrive (the host must pass CC 1 and channel pressure on; note if one does not) | | | |
+| 10.13 | Velocity on Brightness: play soft and hard | Hard notes are brighter | | | |
+| 10.14 | Damping with a positive depth | More damping at the top of the swing: a positive depth shortens the sound | | | |
+| 10.15 | Automate a depth ("Brightness Mod Depth") and a rate in the host | Both are offered and move ring and knob. Sources, shapes and switches are not offered for automation | | | |
+| 10.16 | Save with modulation and the MOD page open, reopen | Every setting and the page are back; the mod wheel starts at 0 | | | |
+| 10.17 | CPU figure with all five knobs modulated, 16 voices | Barely more than without modulation; note both figures | | | |
+| 10.18 | Listen for zipper noise or clicks with a square LFO or S&H on each of the five knobs, each model | None; the steps are rounded off within about 5 ms | | | |
+| 10.19 | Say what you would change | The depth of Tune (12 semitones), the note values, the size and place of the rings, the layout of the MOD page, the colours of arc and dot | | | |
+
 ## New in 0.3.0 and 0.3.1, to try
 
 Voices, the lock, the colours and the octave keys. Plug-in Nap is not
