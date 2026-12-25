@@ -81,3 +81,8 @@ add_subdirectory(instruments/toy-piano-classic)
 add_subdirectory(instruments/torus-classic)
 add_subdirectory(instruments/elements)
 add_subdirectory(instruments/messier)
+
+option(EURORACK_PILOT "Build the modular Eurorack instrument template" OFF)
+if(EURORACK_PILOT)
+    add_subdirectory(instruments/eurorack-pilot)
+endif()

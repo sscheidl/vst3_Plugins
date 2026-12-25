@@ -4,6 +4,9 @@ Plug-ins that turn MIDI into sound. They register in the VST3 category
 `Instrument`; none reads audio so far (Messier has a sidechain input for its next
 version).
 
+The [Eurorack Pilot](eurorack-pilot/) is an opt-in developer template with
+interchangeable voice engines and effects.
+
 | Project | Origin | Status |
 | --- | --- | --- |
 | [toy-piano-classic](toy-piano-classic/) | Port of `instruments/toy-piano` from Daisy-Seed | 0.3.2: builds, validated, tested and code-reviewed; 0.1.0 loads in Studio One, not yet listened to |

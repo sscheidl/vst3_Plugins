@@ -262,7 +262,7 @@ behebt sie und setzt die Designrunde des Nutzers für Slate um
 ([Bericht](../instruments/messier/docs/BUILD_REPORT_0.2.2.md)). Auf Wunsch des Nutzers (2026-11-18) kam zuerst der Datenweg dafür: 0.1.4
 liefert Wellenform, Loop, Abspielposition, Spray und die echten Grains bis ins Fenster und
 zeigt sie in einem vorläufigen Kartenstreifen
-([Bericht](../instruments/messier/docs/BUILD_REPORT_0.1.4.md)). In einer DAW ist Messier weder ausprobiert noch angehört. Messwerte und
+([Bericht](../instruments/messier/docs/BUILD_REPORT_0.1.4.md)). Messwerte und
 Testprotokoll stehen im
 [Build-Bericht](../instruments/messier/docs/BUILD_REPORT_0.1.0.md), die offene Abnahme in
 der [DAW-Prüfliste](../instruments/messier/docs/DAW_TEST_0.1.0.md), Herkunft und Patches
@@ -324,6 +324,16 @@ Bei der Umsetzung selbst festgelegt, weil der Auftrag es offen ließ:
 | Projekt bei Speichermangel (0.1.3, MS-R14; 0.1.5, MS-R16) | Kann ein Projekt mangels Speicher nicht vollständig übernommen werden, lehnt `setState` es ganz ab (`kOutOfMemory`); das alte Projekt spielt weiter und bleibt, was gespeichert wird. Seit 0.1.5 auch, wenn nur das Dekodieren seiner gültigen Datei am Speicher scheitert: Der Leser meldet dafür einen eigenen Code statt „too large“. Still mit gespeichertem Pfad wird ein Projekt nur bei fehlender oder unbrauchbarer Datei | Ein abgelehntes Projekt darf den gespeicherten Pfad nicht ändern | Getestet, indem jede Allokation eines Aufrufs der Reihe nach fehlschlägt (nur im Release-Bau) |
 | Datenweg des Fensters (0.1.4; 0.1.6, MS-R21; 0.1.7, MS-R28; 0.1.8, MS-R30, MS-R31) | Bei offenem Fenster fragt der Controller etwa alle 30 ms per Nachricht; der Processor setzt dann ein Flag, der Audio-Thread legt nach dem nächsten Block den Anzeigezustand der Engine (288 Bytes: Datei-Nummer, Loop, Abspielposition, Spray, bis 20 klingende Grains) in einen `LatestValue`, ohne Sperre und Allokation; die Antwort geht im UI-Thread zurück. Ohne Fenster wird nichts veröffentlicht. Kernpatch P4: drei lesende Zugriffe in `engine.h`. Seit 0.1.6 trägt jede Nachricht des Controllers seine Verbindungsgeneration, der Processor stempelt sie auf Status- und Anzeigeantworten, Anzeigeantworten sind nummeriert: Antworten einer früheren Verbindung oder überholte werden verworfen, die Wellenform muss Dateinummer und Länge der Anzeige tragen. Seit 0.1.7 zählen die Generationen über alle Controller des Prozesses; der Processor weist Aufträge einer älteren Verbindung ab (außer dem Loslassen einer Taste), und jede Antwort trägt die Generation ihres Auftrags. Seit 0.1.8 trägt jeder Auftrag seinen Entstehungszeitpunkt (eine Uhr für den ganzen Prozess): Der Processor weist Aufträge ab, die vor seinem letzten Trennen entstanden sind, und Ladeaufträge von vor seinem letzten Projektladen; beim Trennen lässt er die noch gehaltenen Tasten der alten Verbindung los | Der Auftrag verlangt echte Grainzustände ohne Einfluss auf DSP, Zufall und Klang; Nachrichten nur aus dem UI-Thread wie beim Dateistatus. Der Engine-Test vergleicht mit und ohne Lesen bitgenau |
 | Wellenform (0.1.4) | Der Lader rechnet je Datei 2048 Spalten Minimum/Maximum über alle Kanäle aus genau dem PCM16-Puffer, den die Engine spielt, im Ladethread bzw. in `setState`, und hält die vier neuesten unter der Nummer der Datei. Das Fenster zeigt nur die Übersicht der Datei, die der Kern gerade liest; beim Tausch erst die alte, dann die neue | Vorschau und Klang gehören zur selben Dateigeneration; ein Fehlschlag erzeugt keine neue Nummer, also bleibt die alte Übersicht. Zehn Minuten Stereo kosten etwa 52 ms im Ladethread |
+
+### Messier 1
+
+Messier 1 ist eingefroren. Beta 2 mit der neuen Oberfläche hat sich im
+Praxistest in Studio One bewährt. Der Quellstand ist als
+[`messier-v1.0.0-beta.2`](https://github.com/sscheidl/vst3_Plugins/tree/messier-v1.0.0-beta.2)
+getaggt.
+
+Die regulär installierte `Messier.vst3` ist Beta 1. Der in Studio One erprobte
+Beta-2-Build ist als `Messier2.vst3` mit eigenen VST3-Klassen-IDs installiert.
 
 ## Stand des Fahrplans
 

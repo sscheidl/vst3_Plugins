@@ -1,0 +1,12 @@
+#pragma once
+
+#include "pluginterfaces/base/funknown.h"
+
+#define PILOT_PRODUCT_NAME "@EURORACK_PILOT_NAME@"
+#define PILOT_VENDOR "@EURORACK_PILOT_VENDOR@"
+#define PILOT_VERSION "@PROJECT_VERSION@"
+
+namespace eurorack_pilot::profile {
+inline const Steinberg::FUID processor(@pilot_processor_words@);
+inline const Steinberg::FUID controller(@pilot_controller_words@);
+}
