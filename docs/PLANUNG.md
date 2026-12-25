@@ -153,16 +153,46 @@ und Codex hat bestätigt, dass er behoben ist
 ([Nachprüfung 0.1.2](../instruments/elements/docs/CODEX_REVIEW_0.1.2_NACHPRUEFUNG.md)).
 0.1.2 ist auf main. 0.1.3 färbt auf Wunsch des Nutzers (2026-11-15) die
 Regler der Anreger in Erinnerung an Mutable Instruments: weiß, magenta,
-türkis wie auf dem Modul, nur die Farben, nichts vom Panel. Diese Fassung hat
-Codex noch nicht geprüft. In einer DAW gespielt und angehört ist das Plugin
-noch nicht. Messwerte und Testprotokoll stehen im
+türkis wie auf dem Modul, nur die Farben, nichts vom Panel. 0.1.4 (Umsetzung
+Codex, Prüfung Claude) brachte Oktavtasten an der Bildschirm-Klaviatur, die
+Reiter ENG/MOD/GEN als Platzhalter und die Damping-Umkehr im Parameter selbst;
+Codex hat diese Korrektur ohne Befund geprüft
+([Nachprüfung 0.1.4](../instruments/elements/docs/CODEX_REVIEW_0.1.4.md)).
+0.1.4 ist auf main. Im DAW-Test des Nutzers spielt das Plugin bei geringer
+CPU-Last; aufgefallen sind verzerrte hohe Töne
+([Untersuchung](../instruments/elements/docs/DSP_INVESTIGATION_0.1.4.md),
+offen, der Patch dazu fehlt noch) und das Stereobild bei Space 0. 0.1.5
+(2026-12-25) behebt das Stereobild, zeigt die Tooltips gesperrter Tasten und
+bringt ein Griff-Feld zum Skalieren; 0.2.0 (2026-12-25) macht das Instrument
+auf Wunsch des Nutzers mehrstimmig, 1 bis 16 Stimmen über die Taste POLY.
+Codex hat beide Fassungen geprüft
+([Prüfung 0.1.5](../instruments/elements/docs/CODEX_REVIEW_0.1.5.md),
+[Prüfung 0.2.0](../instruments/elements/docs/CODEX_REVIEW_0.2.0.md)) und
+sechs Befunde gemeldet: Zwei Noten gleicher Tonhöhe endeten gemeinsam, dazu
+fünf Randfälle. 0.2.1 (2026-12-25) behebt sie
+([Umsetzung](../instruments/elements/docs/CODEX_REVIEW_0.2.0_UMSETZUNG.md)).
+Codex' Nachprüfung
+([Nachprüfung 0.2.1](../instruments/elements/docs/CODEX_REVIEW_0.2.1_NACHPRUEFUNG.md))
+fand sie behoben und vier neue Befunde in dem, was 0.2.1 hinzugefügt hatte:
+zwei, bei denen ein Note-off die falsche Note beendet, und zwei bei
+ausblendenden Stimmen. 0.2.2 (2026-12-25) behebt sie
+([Umsetzung](../instruments/elements/docs/CODEX_REVIEW_0.2.1_UMSETZUNG.md)).
+Die zweite Nachprüfung
+([Nachprüfung 0.2.2](../instruments/elements/docs/CODEX_REVIEW_0.2.2_NACHPRUEFUNG.md))
+fand sie behoben und zwei weitere derselben Art, beide nach einem Wechsel
+der Stimmenzahl. 0.2.3 (2026-12-25) behebt sie
+([Umsetzung](../instruments/elements/docs/CODEX_REVIEW_0.2.2_UMSETZUNG.md));
+Codex hat 0.2.3 ohne neue Befunde freigegeben
+([Nachprüfung 0.2.3](../instruments/elements/docs/CODEX_REVIEW_0.2.3_NACHPRUEFUNG.md)).
+Messwerte und Testprotokoll stehen im
 [Build-Bericht](../instruments/elements/docs/BUILD_REPORT_0.1.0.md), die
 offene Abnahme in der
 [DAW-Prüfliste](../instruments/elements/docs/DAW_TEST_0.1.0.md), Herkunft und
 Patches in [UPSTREAM.md](../instruments/elements/UPSTREAM.md).
 
 Vorgegeben waren: Original-DSP unter MIT, DSP-Kern ohne Plugin-Framework,
-echte 48 kHz intern (kein 32-kHz-Kern mit Upsampling), monophon, Vergleich mit
+echte 48 kHz intern (kein 32-kHz-Kern mit Upsampling), monophon (seit 0.2.0
+wählbar mehrstimmig, siehe Tabelle), Vergleich mit
 dem Original bei 32 kHz, 96 kHz mit eigenem Status. Abweichend vom Wortlaut
 des Auftrags gibt es im Repository kein JUCE: Das Plugin sitzt wie die beiden
 anderen direkt auf dem Steinberg-SDK. Bei der Umsetzung selbst festgelegt,
@@ -180,11 +210,15 @@ weil der Auftrag es offen ließ:
 | Nicht übernommen | Saitenmodelle und „Ominous Voice" der späteren Firmware, Audio-Eingänge, die „Signatur" aus der Seriennummer | Nicht Teil von Phase 1; die Saitenmodelle bräuchten eine eigene Ratenanpassung. Im Testbezug sind sie unverändert vorhanden |
 | Regler | Die Potis der Hardware als Parameter 0 bis 1; Abschwächer und CV-Eingänge entfallen | Es gibt nichts zu patchen; zusätzliche Modulation ist nicht Teil von Phase 1 |
 | Glättung | Wie der Regler-Leser der Hardware: 1 % des Wegs je halbe Millisekunde, Position und Space zusätzlich | Ohne sie knackt Automation; mit den Werten des Originals verhält sich das Plugin wie das Gerät |
-| Damping | Höherer Wert klingt länger, wie an der Hardware | Vorgabe „Originalparameter". **Bei Torus Classic ist es seit 0.2.0 auf Wunsch des Nutzers umgekehrt;** ob Mendelejew folgen soll, ist offen |
+| Damping | Bis 0.1.3: höherer Wert klingt länger, wie an der Hardware. **Seit 0.1.4 umgekehrt wie bei Kekulé (Entscheidung des Nutzers vom 2026-11-15):** höherer Wert dämpft stärker, im Parameter selbst; die Engine bekommt das Spiegelbild, Zustände der Version 1 werden beim Laden gespiegelt, Automation nicht | Vorgabe war „Originalparameter"; Fenster, Automationsspur, generische Regler und CC 23 sollen aber in dieselbe Richtung laufen wie beim Schwester-Plugin |
+| Space unter 0,1 (0.1.5) | Die Engine gibt dem Kern nie weniger als 0,1. Bis dorthin ist der Klang trocken und auf beiden Kanälen gleich; das rohe Anregersignal, das die Hardware dort am linken Ausgang hat, entfällt | **Befund des Nutzers aus dem DAW-Test (2026-12-25):** Bei Space 0 lag der Klang fast nur rechts. Die Hardware blendet dort links auf den Anreger über, damit sich Anreger und Resonator getrennt patchen lassen; mit einem Stereoausgang ist das kein Nutzen. In der Engine gelöst, nicht im Parameter: Der rechte Kanal und alles ab 0,1 bleiben Sample für Sample gleich, Zustände und Automation gelten weiter. Preis: Das unterste Zehntel des Reglerwegs ändert nichts (an der Hardware liegt dort die Überblendung) |
+| Griff-Feld (0.1.5) | Drei Striche in der Fensterecke unten rechts; Ziehen skaliert das Fenster von 50 bis 200 % über denselben Weg wie KEYS (Anfrage an den Host, Änderung erst in `onSize`). Der Fensterrand geht weiterhin | Wunsch des Nutzers (2026-12-25): Der Rand des Hostfensters ist schwer zu greifen. Die Ecke folgt der Maus in Fensterpixeln, damit das Ziehen bei wechselndem Zoom nicht pendelt |
+| Gesperrte Tasten (0.1.5) | POLY und eine Oktavtaste am Ende ihres Bereichs bleiben für die Maus erreichbar, werden blass gezeichnet und tun bei einem Klick nichts | VSTGUI zeigt Tooltips nur für Views, die Mausereignisse annehmen (Befund CL-R04 aus Claudes Prüfung von 0.1.4) |
+| Polyphonie (0.2.0) | 1, 2, 4, 8 oder 16 Stimmen, gewählt mit der Taste POLY (Klick weiter, Rechtsklick zurück); Vorgabe 1. Jede Stimme ist ein vollständiger, unveränderter DSP-Teil mit eigenem Hall; alle teilen Regler und Pitch-Rad. Eine Stimme allein ist das bisherige Instrument, Sample für Sample. Vergabe: die eigene Stimme der Taste, sonst (seit 0.2.1) eine freie, die zuletzt dieselbe Tonhöhe spielte, sonst die am längsten losgelassene, sonst weicht die am längsten angeschlagene. Eine Taste ist Tonhöhe, MIDI-Kanal und, wo der Host sie liefert, die VST3-Notennummer (seit 0.2.1; seit 0.2.2 zählt jede Nummer außer −1, und eine Taste, die ihre Stimme verloren hat, behält ihr eigenes Loslassen). Summe ohne Pegelkorrektur vor der gemeinsamen Ausgangsstufe. Stimmen jenseits der ersten rechnen nur, solange sie klingen (−180 dBFS, 1 s). Parameter 120 als Liste, nicht automatisierbar, kein MIDI-Controller; Klangzustand Version 3, ältere laden einstimmig | **Auftrag des Nutzers vom 2026-12-25** („8 bis 16 Stimmen"). Aufbau wie die Bänke von Kekulé: Der Kern bleibt unverändert und bitgenau prüfbar, alte Projekte klingen gleich. Gemessen im schlechtesten Fall (alle drei Anreger): 3,3 % eines Kerns je klingender Stimme, 26 % bei 8, 52 % bei 16. Ein gemeinsamer Hall wäre billiger, verlangte aber einen Eingriff in den Kern. Nicht automatisierbar, weil ein Wechsel Stimmen ausblendet |
 | Coarse, Fine | ±30 Halbtöne in ganzen Schritten, ±2 Halbtöne stufenlos | Umfang der Hardware-Potis (5 Oktaven, ±2 Halbtöne), um die gespielte Note zentriert |
 | Freeze | Eigener Schalter | An der Hardware nur mit Steuerspannung auf SPACE erreichbar |
 | Velocity | Regler 0 bis 100 %, Vorgabe 50 %: Anschlag bewegt STRENGTH um die Ruhelage der Hardware, bei 100 % ±15 dB | Bei 0 % ist jede Note so laut wie an der unbeschalteten Hardware; damit bleibt der Vergleich mit dem Original einfach |
-| Stimme | Monophon, letzte Note zählt; jede Taste schlägt an (das Gate schließt dafür 0,5 ms); Loslassen fällt ohne Anschlag auf die zuletzt gehaltene Taste zurück | So verhält sich die Hardware an einem MIDI-Interface mit Retrigger |
+| Stimme (einstimmig) | Monophon, letzte Note zählt; jede Taste schlägt an (das Gate schließt dafür 0,5 ms); Loslassen fällt ohne Anschlag auf die zuletzt gehaltene Taste zurück | So verhält sich die Hardware an einem MIDI-Interface mit Retrigger |
 | Pitch-Rad | ±2 Halbtöne, über den FM-Eingang der Engine | Wie bei den beiden anderen Plugins |
 | MIDI-Controller | 21 Geometry, 22 Brightness, 23 Damping, 24 Position, 33 Volume (Nummern wie bei Torus Classic), 91 Space | Gleiche Bedeutung, gleiche Nummer |
 | Ausgang | Wandlerkennlinie der Hardware ohne 16-Bit-Rundung (halber Pegel, weich begrenzt, bei Vollaussteuerung abgeschnitten), danach Volume; hinter der Ratenwandlung seit 0.1.1 hart auf ±1 begrenzt | Pegel wie am Gerät; kein Sample über 0 dBFS. Der Sinc-Wandler überschwingt bei voll ausgesteuerten, hellen Klängen; in den Läufen des Reviews um bis zu 1,9 dB (Befund EL-R03); bei 48 kHz wird nichts gewandelt, dort wirkt die Begrenzung nie. Kein zusätzlicher Limiter und kein Filter wie bei Torus Classic |

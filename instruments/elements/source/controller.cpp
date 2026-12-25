@@ -116,6 +116,42 @@ class CoarseParameter : public Parameter {
     OBJ_METHODS(CoarseParameter, Parameter)
 };
 
+// The number of voices: 1, 2, 4, 8 or 16. Chosen in the window; the host
+// cannot automate it, and no MIDI controller is assigned to it.
+class PolyphonyParameter : public Parameter {
+  public:
+    PolyphonyParameter(const TChar* title, ParamID tag)
+    : Parameter(title, tag, nullptr, kDefaultPolyphony, kPolyphonySteps, ParameterInfo::kIsList) {}
+
+    void toString(ParamValue normalized, String128 string) const SMTG_OVERRIDE {
+        Print(string, "%.0f", PolyphonyVoices(normalized));
+    }
+
+    // One of the offered numbers, optionally followed by "voices".
+    bool fromString(const TChar* string, ParamValue& normalized) const SMTG_OVERRIDE {
+        double voices = 0.0;
+        if(!ReadTyped(string, "voices", voices))
+            return false;
+        for(int choice = 0; choice < kPolyphonyChoices; ++choice) {
+            if(voices == kPolyphonyVoices[choice]) {
+                normalized = PolyphonyNormalized(choice);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    ParamValue toPlain(ParamValue normalized) const SMTG_OVERRIDE {
+        return PolyphonyIndex(normalized);
+    }
+    ParamValue toNormalized(ParamValue plain) const SMTG_OVERRIDE {
+        return PolyphonyNormalized(
+            static_cast<int>(std::lround(std::clamp(plain, 0.0, double{kPolyphonySteps}))));
+    }
+
+    OBJ_METHODS(PolyphonyParameter, Parameter)
+};
+
 // A switch: "Off" and "On".
 class SwitchParameter : public Parameter {
   public:
@@ -226,6 +262,7 @@ tresult PLUGIN_API Controller::initialize(FUnknown* context) {
     // The pitch wheel arrives as a parameter, the way VST3 delivers MIDI
     // controllers. It can be automated, has no knob and is not saved.
     parameters.addParameter(new PitchBendParameter(STR16("Pitch Bend"), kParamPitchBend));
+    parameters.addParameter(new PolyphonyParameter(STR16("Polyphony"), kParamPolyphony));
     return kResultOk;
 }
 

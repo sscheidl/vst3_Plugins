@@ -18,11 +18,13 @@ namespace VSTGUI {
 class CView;
 class CKnob;
 class CTextLabel;
+struct CPoint;
 } // namespace VSTGUI
 
 namespace elements_synth {
 
 class KeyboardView;
+class ResizeGrip;
 class ToggleButton;
 
 // Window size at zoom 1 on a display without scaling: title, two rows of
@@ -61,6 +63,14 @@ inline double EditorZoomForSize(int width, int height, double scale, bool keyboa
         std::min(width / kEditorWidth, height / EditorBaseHeight(keyboard)) / scale);
 }
 
+// The zoom of the allowed window size nearest to a corner at (width, height),
+// in pixels: what a drag at the corner asks for.
+inline double EditorZoomForCorner(double width, double height, double scale, bool keyboard) {
+    const double w = kEditorWidth;
+    const double h = EditorBaseHeight(keyboard);
+    return ClampEditorZoom((width * w + height * h) / (w * w + h * h) / scale);
+}
+
 // The size the host may use when the user drags the window from `current`
 // towards `asked`. Keeps the aspect ratio and the zoom limits.
 //
@@ -69,13 +79,12 @@ inline double EditorZoomForSize(int width, int height, double scale, bool keyboa
 // the asked one, which depends on the mouse position alone.
 inline EditorSize ConstrainEditorSize(EditorSize asked, EditorSize current, double scale,
                                       bool keyboard, bool corner) {
-    const double width = kEditorWidth;
-    const double height = EditorBaseHeight(keyboard);
-    double total = asked.width / width;
     if(corner)
-        total = (asked.width * width + asked.height * height) / (width * width + height * height);
-    else if(asked.width == current.width && asked.height != current.height)
-        total = asked.height / height;
+        return EditorSizeFor(
+            scale * EditorZoomForCorner(asked.width, asked.height, scale, keyboard), keyboard);
+    double total = asked.width / kEditorWidth;
+    if(asked.width == current.width && asked.height != current.height)
+        total = asked.height / EditorBaseHeight(keyboard);
     return EditorSizeFor(scale * ClampEditorZoom(total / scale), keyboard);
 }
 
@@ -136,8 +145,10 @@ struct EditorCallbacks {
 };
 
 // The plug-in window: nine knobs for the exciters, nine for resonator, space
-// and playing, a small switch that freezes the reverb beside the Space knob,
-// a status line, and an on-screen keyboard that a button shows and hides.
+// and playing, a button that steps through the numbers of voices,
+// a small switch that freezes the reverb beside the Space knob,
+// a status line, an on-screen keyboard that a button shows and hides, and a
+// grip in the lower right corner that resizes the window.
 // The layout is fixed and drawn as vectors, so
 // the window scales as a whole: by the zoom the user picks when resizing it,
 // times the host's display scale factor. The aspect ratio stays the same.
@@ -161,6 +172,15 @@ class Editor : public Steinberg::Vst::VSTGUIEditor,
     bool KeyboardVisible() const { return settings_.keyboard; }
     void SetKeyboardTranspose(int semitones);
     void SetPanel(EditorPanel panel);
+    // Chooses the number of voices by its place in kPolyphonyVoices, as the
+    // POLY button does: an edit the host records.
+    void ChoosePolyphony(int choice);
+    // The place of the number of voices the POLY button shows; -1 while the
+    // window is closed. For tests.
+    int ShownPolyphony() const;
+    // Sets the zoom the user chooses by resizing, as dragging the grip does.
+    // False, with nothing changed, if the host refuses the new window size.
+    bool SetZoom(double zoom);
     const EditorSettings& Settings() const { return settings_; }
     // Freezes the reverb, as the snowflake does: an edit the host records.
     void SetFreeze(bool freeze);
@@ -216,13 +236,20 @@ class Editor : public Steinberg::Vst::VSTGUIEditor,
     // Records a change by the user; `settled` follows once it has stopped.
     void UserChanged();
     void ShowPanel();
+    // The grip was taken at `where`, or dragged there (frame coordinates).
+    void GripGrabbed(const VSTGUI::CPoint& where);
+    void GripDragged(const VSTGUI::CPoint& where);
 
     std::array<Knob, kKnobCount> knobs_{};
     KeyboardView* keyboard_view_ = nullptr; // views below are owned by the frame
     ToggleButton* keyboard_button_ = nullptr;
     ToggleButton* freeze_button_ = nullptr;
+    ToggleButton* polyphony_button_ = nullptr;
+    int shown_polyphony_ = -1;
+    void ShowPolyphony(int choice);
     ToggleButton* octave_down_ = nullptr;
     ToggleButton* octave_up_ = nullptr;
+    ResizeGrip* resize_grip_ = nullptr;
     std::array<ToggleButton*, 3> panel_buttons_{};
     std::array<std::vector<VSTGUI::CView*>, 3> panel_views_;
     VSTGUI::CTextLabel* status_label_ = nullptr;
@@ -232,6 +259,9 @@ class Editor : public Steinberg::Vst::VSTGUIEditor,
     EditorCallbacks callbacks_;
     double applied_zoom_ = 0.0; // the total zoom the frame was last set to
     DragConstraint drag_;
+    // From the mouse to the window's lower right corner when the grip was
+    // taken, in pixels: the corner keeps that distance during the drag.
+    double grip_offset_x_ = 0.0, grip_offset_y_ = 0.0;
     bool settle_pending_ = false;
     std::chrono::steady_clock::time_point last_change_{};
 };

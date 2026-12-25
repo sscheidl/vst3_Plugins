@@ -28,17 +28,26 @@ inline bool WriteSavedValues(Steinberg::IBStream* state, const SavedValues& valu
 // Reads and checks a whole state. False, with `values` untouched, for an
 // unknown version, a state cut short, or a value that is not a finite number
 // from 0 to 1. A state of version 1 comes back in today's terms, Damping
-// mirrored, so that it sounds as before. Coarse and the Freeze switch come
-// back as the value of the step they fall on.
+// mirrored, so that it sounds as before; one of version 1 or 2 with one
+// voice. Coarse, the Freeze switch and the number of voices come back as the
+// value of the step they fall on.
 inline bool ReadSavedValues(Steinberg::IBStream* state, SavedValues& values) {
     Steinberg::IBStreamer stream(state, kLittleEndian);
     Steinberg::int32 version = 0;
     if(!stream.readInt32(version) || version < kOldestStateVersion || version > kStateVersion)
         return false;
     SavedValues read{};
-    for(double& value : read)
+    const std::size_t count =
+        version >= 3 ? read.size() : static_cast<std::size_t>(kStateV2Values);
+    for(std::size_t i = 0; i < count; ++i) {
+        double& value = read[i];
         if(!stream.readDouble(value) || !std::isfinite(value) || value < 0.0 || value > 1.0)
             return false;
+    }
+    static_assert(kStateV2Values == kSavedPolyphony
+                  && kSavedIndex[static_cast<std::size_t>(kSavedPolyphony)] == Index(kParamPolyphony));
+    double& polyphony = read[static_cast<std::size_t>(kSavedPolyphony)];
+    polyphony = version >= 3 ? PolyphonyNormalized(PolyphonyIndex(polyphony)) : kDefaultPolyphony;
     static_assert(kSavedIndex[static_cast<std::size_t>(kDampingIndex)] == kDampingIndex);
     if(version == 1) {
         double& damping = read[static_cast<std::size_t>(kDampingIndex)];

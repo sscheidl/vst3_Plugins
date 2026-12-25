@@ -11,11 +11,15 @@
 #include <new>
 #include <vector>
 
+// A failed check ends the program at once, without running destructors of
+// static objects: std::exit would run them while VSTGUI is still set up, and
+// the plug-in test then crashed instead of returning 1.
 #define CHECK(condition) \
     do { \
         if(!(condition)) { \
             std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition); \
-            std::exit(1); \
+            std::fflush(stdout); \
+            std::_Exit(1); \
         } \
     } while(false)
 

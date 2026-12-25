@@ -4,6 +4,7 @@
 
 #include "vstgui/lib/ccolor.h"
 #include "vstgui/lib/cdrawcontext.h"
+#include "vstgui/lib/cframe.h"
 #include "vstgui/lib/cgraphicspath.h"
 #include "vstgui/lib/events.h"
 
@@ -178,6 +179,20 @@ void ToggleButton::SetOn(bool on) {
     invalid();
 }
 
+void ToggleButton::SetTitle(const char* title) {
+    if(title_ == title)
+        return;
+    title_ = title;
+    invalid();
+}
+
+void ToggleButton::SetEnabled(bool enabled) {
+    if(enabled == enabled_)
+        return;
+    enabled_ = enabled;
+    invalid();
+}
+
 void ToggleButton::draw(CDrawContext* context) {
     const CRect area = getViewSize();
     context->setDrawMode(kAntiAliasing | kNonIntegralMode);
@@ -210,19 +225,101 @@ void ToggleButton::draw(CDrawContext* context) {
     else
         StrokeRoundRect(context, area, area.getHeight() / 2.0 - 1.0, kOffFrame);
     context->setFont(font_);
-    context->setFontColor(on_ ? kGap : (getMouseEnabled() ? kOffText : kLabel));
-    context->drawString(title_, area, kCenterText);
+    context->setFontColor(on_ ? kGap : (enabled_ ? kOffText : kLabel));
+    context->drawString(title_.c_str(), area, kCenterText);
     setDirty(false);
 }
 
 void ToggleButton::onMouseDownEvent(MouseDownEvent& event) {
-    if(!event.buttonState.isLeft() || !getMouseEnabled())
+    if(style_ == Style::Cycle && event.buttonState.isRight()) {
+        event.consumed = true;
+        if(enabled_ && toggled_)
+            toggled_(false);
         return;
+    }
+    if(!event.buttonState.isLeft())
+        return;
+    event.consumed = true;
+    if(!enabled_)
+        return;
+    if(style_ == Style::Cycle) {
+        if(toggled_)
+            toggled_(true);
+        return;
+    }
     if(style_ != Style::Action)
         on_ = !on_;
     invalid();
     if(toggled_)
         toggled_(on_);
+}
+
+ResizeGrip::ResizeGrip(const CRect& size, std::function<void(CPoint)> grabbed,
+                       std::function<void(CPoint)> dragged)
+: CView(size), grabbed_(std::move(grabbed)), dragged_(std::move(dragged)) {}
+
+void ResizeGrip::draw(CDrawContext* context) {
+    // Three strokes across the corner, as on a window's size grip.
+    const CRect area = getViewSize();
+    context->setDrawMode(kAntiAliasing | kNonIntegralMode);
+    context->setLineWidth(1.5);
+    context->setFrameColor(dragging_ || inside_ ? kPressed : kOffText);
+    const CCoord right = area.right - 4.0, bottom = area.bottom - 4.0;
+    for(const CCoord reach : {4.0, 8.0, 12.0})
+        context->drawLine(CPoint(right - reach, bottom), CPoint(right, bottom - reach));
+    setDirty(false);
+}
+
+void ResizeGrip::Highlight() {
+    if(auto* frame = getFrame())
+        frame->setCursor(dragging_ || inside_ ? kCursorNWSESize : kCursorDefault);
+    invalid();
+}
+
+void ResizeGrip::onMouseDownEvent(MouseDownEvent& event) {
+    if(!event.buttonState.isLeft())
+        return;
+    dragging_ = true;
+    Highlight();
+    if(grabbed_)
+        grabbed_(event.mousePosition);
+    event.consumed = true;
+}
+
+void ResizeGrip::onMouseMoveEvent(MouseMoveEvent& event) {
+    if(!dragging_)
+        return;
+    if(dragged_)
+        dragged_(event.mousePosition);
+    event.consumed = true;
+}
+
+void ResizeGrip::onMouseUpEvent(MouseUpEvent& event) {
+    if(!dragging_)
+        return;
+    dragging_ = false;
+    // The window may have moved the grip away from under the mouse.
+    inside_ = getViewSize().pointInside(event.mousePosition);
+    Highlight();
+    event.consumed = true;
+}
+
+void ResizeGrip::onMouseCancelEvent(MouseCancelEvent& event) {
+    dragging_ = false;
+    inside_ = false;
+    Highlight();
+    event.consumed = true;
+}
+
+void ResizeGrip::onMouseEnterEvent(MouseEnterEvent& event) {
+    inside_ = true;
+    Highlight();
+    event.consumed = true;
+}
+
+void ResizeGrip::onMouseExitEvent(MouseExitEvent& event) {
+    inside_ = false;
+    Highlight();
     event.consumed = true;
 }
 

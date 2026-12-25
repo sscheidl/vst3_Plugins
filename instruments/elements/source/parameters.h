@@ -34,21 +34,26 @@ enum ParamId : std::uint32_t {
     kParamVelocity = 117,
     kParamVolume = 118,
     kParamPitchBend = 119, // fed by the MIDI pitch wheel; not saved
+    kParamPolyphony = 120, // since 0.2.0: 1, 2, 4, 8 or 16 voices; set in the window, not automated
 };
 constexpr std::uint32_t kFirstParam = kParamContour;
-constexpr int kParamCount = 20;
+constexpr int kParamCount = 21;
 
 // The parameters a project stores, as indices (ID minus kFirstParam), in the
 // order of the state file: all but the pitch wheel.
-constexpr int kSavedParamCount = 19;
-constexpr std::array<int, kSavedParamCount> kSavedIndex = {0,  1,  2,  3,  4,  5,  6,  7,  8, 9,
-                                                           10, 11, 12, 13, 14, 15, 16, 17, 18};
+constexpr int kSavedParamCount = 20;
+constexpr std::array<int, kSavedParamCount> kSavedIndex = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,
+                                                           10, 11, 12, 13, 14, 15, 16, 17, 18, 20};
+// The place of the number of voices among the saved values; a state of
+// version 1 or 2 ends before it.
+constexpr int kSavedPolyphony = 19;
+constexpr int kStateV2Values = 19;
 
 constexpr int Index(ParamId id) {
     return static_cast<int>(id) - static_cast<int>(kFirstParam);
 }
 
-static_assert(kSavedParamCount == static_cast<int>(kControlCount));
+static_assert(kSavedParamCount == static_cast<int>(kControlCount) + 1);
 static_assert(Index(kParamVolume) == static_cast<int>(Control::Volume));
 static_assert(Index(kParamCoarse) == static_cast<int>(Control::Coarse));
 static_assert(Index(kParamFreeze) == static_cast<int>(Control::Freeze));
@@ -63,6 +68,29 @@ constexpr int kMidiCcVolume = 33;
 constexpr int kMidiCcSpace = 91; // "effects 1 depth", the usual reverb amount
 
 constexpr double kDefaultPitchBend = 0.5; // wheel centred
+
+// The number of voices: a list of five. One voice is the monophonic
+// instrument as it was up to 0.1.5, and the default: older projects load
+// with it.
+constexpr int kPolyphonyChoices = 5;
+constexpr int kPolyphonySteps = kPolyphonyChoices - 1; // the VST3 step count
+constexpr int kPolyphonyVoices[kPolyphonyChoices] = {1, 2, 4, 8, 16};
+constexpr double kDefaultPolyphony = 0.0; // one voice
+
+// Which of the choices a normalized value stands for, and back.
+inline int PolyphonyIndex(double normalized) {
+    const int step = static_cast<int>(ControlClamp01(normalized) * (kPolyphonySteps + 1));
+    return step < kPolyphonySteps ? step : kPolyphonySteps;
+}
+
+inline double PolyphonyNormalized(int index) {
+    const int clamped = index < 0 ? 0 : (index > kPolyphonySteps ? kPolyphonySteps : index);
+    return static_cast<double>(clamped) / kPolyphonySteps;
+}
+
+inline int PolyphonyVoices(double normalized) {
+    return kPolyphonyVoices[PolyphonyIndex(normalized)];
+}
 
 inline double Clamp01(double value) {
     return ControlClamp01(value);
@@ -89,7 +117,8 @@ constexpr double kDefaults[kParamCount] = {
     kControlDefaults[4],  kControlDefaults[5],  kControlDefaults[6],  kControlDefaults[7],
     kControlDefaults[8],  kControlDefaults[9],  kControlDefaults[10], kControlDefaults[11],
     kControlDefaults[12], 1.0 - kControlDefaults[13], kControlDefaults[14], kControlDefaults[15],
-    kControlDefaults[16], kControlDefaults[17], kControlDefaults[18], kDefaultPitchBend};
+    kControlDefaults[16], kControlDefaults[17], kControlDefaults[18], kDefaultPitchBend,
+    kDefaultPolyphony};
 
 inline double DefaultOf(int index) {
     return index >= 0 && index < kParamCount ? kDefaults[index] : kDefaultPitchBend;
@@ -123,10 +152,11 @@ inline double PitchBendNormalized(double semitones) {
 }
 
 // Layout of the saved state: the version, then the normalized values of the
-// parameters 100..118 as doubles, in that order. Version 2 (0.1.4) has
-// Damping in today's sense; version 1 (0.1.0 to 0.1.3) in the hardware's,
-// and is mirrored when it is read.
-constexpr std::int32_t kStateVersion = 2;
+// parameters 100..118 as doubles, in that order, then that of 120, the
+// number of voices (version 3, 0.2.0). Version 2 (0.1.4) ends before it:
+// such a state has one voice. Version 1 (0.1.0 to 0.1.3) also has Damping in
+// the hardware's sense and is mirrored when it is read.
+constexpr std::int32_t kStateVersion = 3;
 constexpr std::int32_t kOldestStateVersion = 1;
 // Controller state v2: version, zoom (double), keyboard shown (byte), keyboard
 // transposition and panel (int32 each). Version 1 remains readable.

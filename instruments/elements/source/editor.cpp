@@ -40,6 +40,7 @@ constexpr CCoord kStatusTop = 314;
 constexpr CCoord kKeyboardTop = kEditorTopHeight - 4;
 constexpr CCoord kKeyboardBottom = kEditorTopHeight + kKeyboardSectionHeight - 18;
 constexpr CCoord kButtonWidth = 52;
+constexpr CCoord kGripSize = 20; // the resize grip: the window's free lower right corner
 
 // After the last step of a drag, wait this long before telling the host the
 // project changed. Hosts may do real work for that message.
@@ -158,8 +159,11 @@ void Editor::ForgetViews() {
     keyboard_view_ = nullptr;
     keyboard_button_ = nullptr;
     freeze_button_ = nullptr;
+    polyphony_button_ = nullptr;
+    shown_polyphony_ = -1;
     octave_down_ = nullptr;
     octave_up_ = nullptr;
+    resize_grip_ = nullptr;
     panel_buttons_ = {};
     for(auto& views : panel_views_)
         views.clear();
@@ -191,23 +195,32 @@ bool PLUGIN_API Editor::open(void* parent, const PlatformType& platformType) {
     keyboard_button_->setTooltipText("Show or hide keyboard in any panel");
     const char* panel_names[] = {"ENG", "MOD", "POLY", "GEN"};
     const char* panel_tips[] = {"Engine", "Modulation",
-        "Planned: cycle 1 / 2 / 4 / 8 voices, following the Kekule findings", "Generative sequences"};
+        "Voices: 1, 2, 4, 8 or 16. Click for more, right-click for fewer",
+        "Generative sequences"};
     for(int i = 0; i < 4; ++i) {
         const CCoord left = button_left + i * (kButtonWidth + 6);
-        const bool poly = i == 2;
-        // POLY will cycle the voices, not switch panels: no panel callback.
-        // ENG, MOD and GEN are the panels 0, 1 and 2.
-        const int panel = i < 2 ? i : i - 1;
-        std::function<void(bool)> clicked;
-        if(!poly)
-            clicked = [this, panel](bool) { SetPanel(static_cast<EditorPanel>(panel)); };
-        auto* button = new ToggleButton(CRect(left, 18, left + kButtonWidth, 40),
-                                         panel_names[i], false, std::move(clicked));
+        const CRect place(left, 18, left + kButtonWidth, 40);
+        ToggleButton* button = nullptr;
+        if(i == 2) {
+            // POLY steps through the numbers of voices; it switches no panel.
+            button = polyphony_button_ = new ToggleButton(
+                place, "", false,
+                [this](bool forward) {
+                    const int choice = shown_polyphony_ + (forward ? 1 : -1);
+                    ChoosePolyphony((choice + kPolyphonyChoices) % kPolyphonyChoices);
+                },
+                ToggleButton::Style::Cycle);
+            ShowPolyphony(
+                PolyphonyIndex(controller ? controller->getParamNormalized(kParamPolyphony)
+                                          : kDefaultPolyphony));
+        } else {
+            // ENG, MOD and GEN are the panels 0, 1 and 2.
+            const int panel = i < 2 ? i : i - 1;
+            button = panel_buttons_[panel] = new ToggleButton(
+                place, panel_names[i], false,
+                [this, panel](bool) { SetPanel(static_cast<EditorPanel>(panel)); });
+        }
         button->setTooltipText(panel_tips[i]);
-        if(poly)
-            button->setMouseEnabled(false); // enable with the actual voice allocator
-        else
-            panel_buttons_[panel] = button;
         frame->addView(button);
     }
 
@@ -320,6 +333,14 @@ bool PLUGIN_API Editor::open(void* parent, const PlatformType& platformType) {
                               StatusText(status_).c_str(), name_font, kDimText, kLeftText);
     frame->addView(status_label_);
 
+    // Last, so that it lies on top; LayOut() keeps it in the window's corner.
+    const CCoord bottom = EditorBaseHeight(settings_.keyboard);
+    resize_grip_ = new ResizeGrip(CRect(kWidth - kGripSize, bottom - kGripSize, kWidth, bottom),
+                                  [this](CPoint where) { GripGrabbed(where); },
+                                  [this](CPoint where) { GripDragged(where); });
+    resize_grip_->setTooltipText("Drag to resize the window (50 to 200 %)");
+    frame->addView(resize_grip_);
+
     if(!frame->open(parent, platformType)) {
         frame->forget();
         frame = nullptr;
@@ -363,13 +384,11 @@ void Editor::LayOut(int32 width, int32 height) {
         keyboard_button_->SetOn(settings_.keyboard);
     if(octave_down_) {
         octave_down_->setVisible(settings_.keyboard);
-        octave_down_->setMouseEnabled(settings_.transpose > -kKeyboardTransposeLimit);
-        octave_down_->invalid();
+        octave_down_->SetEnabled(settings_.transpose > -kKeyboardTransposeLimit);
     }
     if(octave_up_) {
         octave_up_->setVisible(settings_.keyboard);
-        octave_up_->setMouseEnabled(settings_.transpose < kKeyboardTransposeLimit);
-        octave_up_->invalid();
+        octave_up_->SetEnabled(settings_.transpose < kKeyboardTransposeLimit);
     }
     // Zooming invalidates and repaints the whole window, so only when needed.
     const double total = DisplayZoom(width, height);
@@ -378,6 +397,18 @@ void Editor::LayOut(int32 width, int32 height) {
         applied_zoom_ = total;
     }
     frame->setSize(width, height);
+    if(resize_grip_) {
+        // The corner of the window as it is, also where the content does not
+        // fill it or the keyboard has gone.
+        const CCoord right = width / total, bottom = height / total;
+        const CRect corner(right - kGripSize, bottom - kGripSize, right, bottom);
+        if(resize_grip_->getViewSize() != corner) {
+            resize_grip_->invalid(); // where it was
+            resize_grip_->setViewSize(corner);
+            resize_grip_->setMouseableArea(corner);
+            resize_grip_->invalid();
+        }
+    }
 }
 
 bool Editor::Resize() {
@@ -407,6 +438,48 @@ void Editor::SetKeyboardVisible(bool show) {
         return;
     }
     UserChanged();
+}
+
+bool Editor::SetZoom(double zoom) {
+    zoom = ClampEditorZoom(zoom);
+    if(zoom == settings_.zoom)
+        return true;
+    const double before = settings_.zoom;
+    settings_.zoom = zoom;
+    if(frame && !Resize()) {
+        settings_.zoom = before; // the host keeps the window as it is
+        return false;
+    }
+    UserChanged();
+    return true;
+}
+
+void Editor::GripGrabbed(const CPoint& where) {
+    if(!frame)
+        return;
+    const double zoom = frame->getZoom();
+    grip_offset_x_ = rect.getWidth() - where.x * zoom;
+    grip_offset_y_ = rect.getHeight() - where.y * zoom;
+}
+
+void Editor::GripDragged(const CPoint& where) {
+    if(!frame)
+        return;
+    // The mouse in pixels of the window, whatever the zoom is by now. The
+    // window's upper left corner stays where it is, so the same mouse
+    // position always asks for the same size: the drag cannot oscillate.
+    const double zoom = frame->getZoom();
+    const double asked = EditorZoomForCorner(where.x * zoom + grip_offset_x_,
+                                             where.y * zoom + grip_offset_y_, scale_,
+                                             settings_.keyboard);
+    // A move too small for another pixel changes nothing. A new zoom for the
+    // same size would not go to the host, but VSTGUI sets the native window
+    // to a size with a fraction on its way to the new zoom, which Windows
+    // cuts off: the window would be a pixel smaller for a moment (EL-R07).
+    const EditorSize size = EditorSizeFor(scale_ * asked, settings_.keyboard);
+    if(size.width == rect.getWidth() && size.height == rect.getHeight())
+        return;
+    SetZoom(asked);
 }
 
 void Editor::UserChanged() {
@@ -582,6 +655,31 @@ void Editor::SetFreeze(bool freeze) {
     controller->endEdit(kParamFreeze);
 }
 
+void Editor::ChoosePolyphony(int choice) {
+    if(!controller || choice < 0 || choice >= kPolyphonyChoices)
+        return;
+    const ParamValue normalized = PolyphonyNormalized(choice);
+    controller->beginEdit(kParamPolyphony);
+    controller->setParamNormalized(kParamPolyphony, normalized);
+    controller->performEdit(kParamPolyphony, normalized);
+    controller->endEdit(kParamPolyphony);
+}
+
+void Editor::ShowPolyphony(int choice) {
+    shown_polyphony_ = choice;
+    if(!polyphony_button_)
+        return;
+    // One voice is the instrument as it always was: MONO, not lit.
+    static constexpr const char* kTitles[kPolyphonyChoices] = {"MONO", "POLY 2", "POLY 4", "POLY 8",
+                                                              "POLY 16"};
+    polyphony_button_->SetTitle(kTitles[choice]);
+    polyphony_button_->SetOn(choice > 0);
+}
+
+int Editor::ShownPolyphony() const {
+    return shown_polyphony_;
+}
+
 void Editor::ShowStatus(const EngineStatus& status) {
     status_ = status;
     if(status_label_) {
@@ -608,6 +706,11 @@ void Editor::ParameterChanged(ParamID id, ParamValue normalized) {
     if(id == kParamFreeze) {
         if(freeze_button_)
             freeze_button_->SetOn(IsOn(normalized));
+        return;
+    }
+    if(id == kParamPolyphony) {
+        if(polyphony_button_)
+            ShowPolyphony(PolyphonyIndex(normalized));
         return;
     }
     for(Knob& knob : knobs_) {

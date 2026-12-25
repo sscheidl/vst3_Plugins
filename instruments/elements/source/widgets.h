@@ -6,6 +6,7 @@
 #include "vstgui/lib/cview.h"
 
 #include <functional>
+#include <string>
 
 namespace elements_synth {
 
@@ -40,22 +41,60 @@ class KeyboardView : public VSTGUI::CView {
 };
 
 // A small switch drawn as a rounded label: filled when on, outlined when off.
+// Disabled, it is drawn dim and ignores clicks, but still takes the mouse:
+// VSTGUI shows the tooltip only of a view that does.
+//
+// Toggle flips on a click and reports its new state. Action and Cycle do not
+// flip by themselves: Action reports a click; Cycle reports true for a left
+// click, a step forward, and false for a right click, a step back, and its
+// owner sets title and state.
 class ToggleButton : public VSTGUI::CView {
   public:
-    enum class Style { Toggle, Action, Snowflake };
+    enum class Style { Toggle, Action, Snowflake, Cycle };
     ToggleButton(const VSTGUI::CRect& size, const char* title, bool on,
                  std::function<void(bool on)> toggled, Style style = Style::Toggle);
 
     void SetOn(bool on);
+    void SetTitle(const char* title);
+    void SetEnabled(bool enabled);
+    bool Enabled() const { return enabled_; }
+    bool On() const { return on_; }
+    const std::string& Title() const { return title_; }
     void draw(VSTGUI::CDrawContext* context) override;
     void onMouseDownEvent(VSTGUI::MouseDownEvent& event) override;
 
   private:
-    const char* title_;
+    std::string title_;
     bool on_;
+    bool enabled_ = true;
     Style style_;
     std::function<void(bool)> toggled_;
     VSTGUI::SharedPointer<VSTGUI::CFontDesc> font_;
+};
+
+// The grip in the lower right corner of the window: dragging it resizes the
+// window, which is easier to catch than the window's edge. It reports where
+// the mouse went down and every place it is dragged to, in the coordinates
+// of its parent view; what size that means is up to the editor.
+class ResizeGrip : public VSTGUI::CView {
+  public:
+    ResizeGrip(const VSTGUI::CRect& size, std::function<void(VSTGUI::CPoint)> grabbed,
+               std::function<void(VSTGUI::CPoint)> dragged);
+
+    void draw(VSTGUI::CDrawContext* context) override;
+    void onMouseDownEvent(VSTGUI::MouseDownEvent& event) override;
+    void onMouseMoveEvent(VSTGUI::MouseMoveEvent& event) override;
+    void onMouseUpEvent(VSTGUI::MouseUpEvent& event) override;
+    void onMouseCancelEvent(VSTGUI::MouseCancelEvent& event) override;
+    void onMouseEnterEvent(VSTGUI::MouseEnterEvent& event) override;
+    void onMouseExitEvent(VSTGUI::MouseExitEvent& event) override;
+
+  private:
+    void Highlight();
+
+    std::function<void(VSTGUI::CPoint)> grabbed_, dragged_;
+    bool dragging_ = false;
+    bool inside_ = false;
 };
 
 } // namespace elements_synth

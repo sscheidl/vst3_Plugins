@@ -1,5 +1,157 @@
 # Changes
 
+## 0.2.3 (2026-12-25)
+
+Fixes after Codex's second follow-up check
+([check of 0.2.2](docs/CODEX_REVIEW_0.2.2_NACHPRUEFUNG.md),
+[what was done](docs/CODEX_REVIEW_0.2.2_UMSETZUNG.md)). It found the four
+faults of 0.2.1 fixed and two more. Codex checked and released 0.2.3
+([check](docs/CODEX_REVIEW_0.2.3_NACHPRUEFUNG.md)); not in a DAW yet.
+
+* With one voice, a key that gets the voice back when a later key is let go
+  is as old as it was. In 0.2.2 it counted as young as the key it followed;
+  after a change to more voices, a release without the note's number was
+  then taken for a younger, silent key of the same pitch, and the note went
+  on sounding until the next release (EL-R17).
+* A voice that goes with a smaller number of voices fades with the tone it
+  played last. In 0.2.2 a key that had taken the voice since the last half
+  millisecond, and went with it unheard, gave the fade its pitch and
+  velocity (EL-R18). No such order of events comes from a host, where a
+  change of the number of voices acts before the notes of the same moment;
+  the engine itself allowed it.
+* Corrected in the texts: when more than 32 silent keys are remembered and
+  the oldest is dropped, a release without a number meant for it is taken
+  for the next oldest key of its pitch, silent or sounding, so that a note of
+  that pitch may end one release early. 0.2.2 said "the oldest sounding
+  note".
+* Engine 0.2.3. DSP core, adapter, parameters and states unchanged. Notes
+  without numbers on one channel play as in 0.2.0 to 0.2.2, sample for
+  sample.
+
+## 0.2.2 (2026-12-25)
+
+Fixes after Codex's follow-up check of 0.2.1
+([check](docs/CODEX_REVIEW_0.2.1_NACHPRUEFUNG.md),
+[what was done](docs/CODEX_REVIEW_0.2.1_UMSETZUNG.md)). It found the six
+faults of 0.1.5 and 0.2.0 fixed and four new ones in what 0.2.1 added.
+
+* Every note number of the host is a number, the negative ones too; only -1
+  says that a note has none. VST3 keeps -10000 to -1000 for notes that a
+  plug-in makes up, and 0.2.1 took two such notes of one pitch for one key
+  (EL-R13).
+* A key that lost its voice while it was down keeps its release: its voice
+  was taken by another key, went with a smaller number of voices, or, with
+  one voice, the key was the seventeenth held. Such a key stays silent as
+  before. In 0.2.1 its release, where the host sends it without the note's
+  number, let go the note of the same pitch that still sounded (EL-R14).
+  32 such keys are remembered; beyond that the one remembered longest is
+  dropped, and a release without a number meant for it is taken for the
+  next oldest key of its pitch (corrected in 0.2.3: silent or sounding).
+* A key that waits on a voice still fading out has no part in the fade. In
+  0.2.1 the fading tone took the pitch and velocity of the waiting key when
+  that key was dropped before it could play: by all notes off, by fewer
+  voices again, or by the guard (EL-R15). The fading tone also follows the
+  tuning knobs again while a key waits.
+* A key that waited on a fading voice and was let go before the fade ended
+  no longer keeps the voice from the next key, which in 0.2.1 took the voice
+  of a held key instead (EL-R16). The next key takes its place; with no
+  next key the first one still strikes for half a millisecond, as before.
+* Corrected in the texts: the guard has never acted in a test or measurement
+  without a fault injected for the purpose; and notes played with SPACE at
+  0.1 or above are as in 0.1.4 sample for sample only where the reverb heard
+  the same before them (EL-R08).
+* Engine 0.2.2. DSP core, adapter, parameters and states unchanged. Notes
+  without numbers on one channel play as in 0.2.0 and 0.2.1, sample for
+  sample.
+
+## 0.2.1 (2026-12-25)
+
+Fixes after Codex's reviews of 0.1.5 and 0.2.0
+([0.1.5](docs/CODEX_REVIEW_0.1.5.md), [0.2.0](docs/CODEX_REVIEW_0.2.0.md),
+[what was done](docs/CODEX_REVIEW_0.2.0_UMSETZUNG.md)).
+
+* Two notes of one pitch are two keys where the host tells them apart, by
+  its number for the note (the VST3 note id) or by the MIDI channel: letting
+  one go no longer ends the other, with one voice and with more (EL-R09).
+  With more than one voice each has its own voice while both are held; a
+  note of a pitch whose voice is free still strikes that voice again. A
+  screen key and the same note from the host are two keys as well. A release
+  without a number for a note that came with one lets go the oldest such
+  note, so nothing hangs.
+* The number of voices turned down and up again within 4 ms: a key that
+  finds no free voice waits on the voice that is still fading out and
+  strikes when the fade is over, instead of taking the voice of a held key
+  (EL-R10).
+* After the guard against non-finite samples restarted a voice, a key struck
+  on another voice in the next quantum strikes (EL-R11), and the other
+  voices keep the controls' values during that quantum (EL-R12). The guard
+  has never acted in any test or measurement without a fault injected for
+  the purpose.
+* A move of the resize grip too small for another pixel changes nothing;
+  before, the window could be one pixel smaller for a moment (EL-R07).
+* Corrected, from 0.1.5: with SPACE below 0.1 the reverb, though not heard,
+  goes on listening, and it now hears the centred signal. Notes played there
+  and SPACE then turned up: the tail that comes in is not the one of 0.1.4,
+  on either channel. Notes played with SPACE at 0.1 or above are as before,
+  sample for sample, where the reverb heard the same before them (EL-R08;
+  see Known differences in the README).
+* Engine 0.2.1, adapter 0.1.1: a note carries its number and channel. DSP
+  core, parameters and states unchanged. Notes of different pitches, and a
+  key struck twice by a host that does not number its notes, play as in
+  0.2.0, sample for sample.
+
+## 0.2.0 (2026-12-25)
+
+Polyphony, at the user's request.
+
+* Up to 16 voices. The POLY button in the window's header steps through
+  **1, 2, 4, 8 and 16** (click: more, right-click: fewer; it reads MONO or
+  POLY 2 to POLY 16 and is lit with more than one voice). One voice is the
+  default and is the instrument as it was, sample for sample, last-note
+  priority included.
+* With more than one voice every key has a voice of its own: a complete DSP
+  part, exciters, resonator and reverb, as in the hardware, sharing the
+  controls and the pitch wheel. A key struck again strikes its own voice;
+  otherwise a key takes a voice whose key is up, the one let go longest ago;
+  with every key down the voice struck longest ago gives way. A voice rings
+  on after its key went up.
+* The voices are summed as they are and pass the output stage together: a
+  note is as loud with 16 voices as with one, and loud chords are limited
+  softly there, as one loud voice always was. For dense chords turn the
+  exciter levels down; Volume sits behind the limiter.
+* Voices that are silent cost nothing: a voice beyond the first is computed
+  from its first strike until its key is up and its output has stayed below
+  -180 dBFS for a second. Measured: 3.3 % of one core per sounding voice at
+  the worst (all three exciters), 26 % with 8 and 52 % with 16 voices
+  sounding. A frozen reverb never falls silent: with Freeze on, a voice that
+  has played keeps being computed.
+* Changing the number while notes sound: voices that stay play on untouched,
+  those that go fade out within 4 ms.
+* New parameter 120, Polyphony, a list the host shows but does not automate;
+  no MIDI controller. Sound state version 3 stores it; versions 1 and 2
+  (0.1.0 to 0.1.5) load with one voice and sound as before.
+* Engine 0.2.0 (`Engine::SetPolyphony`). DSP core unchanged.
+
+## 0.1.5 (2026-12-25)
+
+Fixes after the user's test in the DAW.
+
+* SPACE below 0.1 no longer puts the sound into the right channel. The
+  hardware fades its left output over to the bare exciter signal there, so
+  that exciter and resonator can be patched apart; with one stereo output
+  that left the resonator on the right alone. The engine now holds the DSP
+  at 0.1: up to there the sound is dry and the same on both channels. The
+  right channel is as before, sample for sample, and so is everything from
+  0.1 up. No parameter, state or DSP core change.
+* A disabled button shows its tooltip: POLY (what is planned) and an octave
+  button at the end of its range (CL-R04 of Claude's review of 0.1.4). Such
+  a button is drawn dim and ignores clicks, but keeps the mouse, which
+  VSTGUI needs for the tooltip.
+* A grip in the lower right corner of the window resizes it, 50 to 200 % as
+  before. Easier to catch than the window's edge, which still works.
+* Tests: a failed check ends the test program with exit code 1 instead of a
+  crash (the program exited while VSTGUI was still set up).
+
 ## 0.1.4 (2026-11-15)
 
 * Screen keyboard starts at C3..C5; octave buttons cover -24..+24 semitones

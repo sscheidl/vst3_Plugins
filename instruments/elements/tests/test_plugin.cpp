@@ -62,6 +62,8 @@ struct Ev {
     Kind kind;
     int a;        // pitch or parameter id
     double value; // velocity (0..1) or normalized value
+    int id = -1;     // of a note: the host's number for it, -1 for none
+    int channel = 0; // of a note
 };
 using HostScore = std::vector<Ev>;
 
@@ -70,6 +72,13 @@ Ev NoteOn(std::int64_t sample, int pitch, int velocity) {
 }
 Ev NoteOff(std::int64_t sample, int pitch) {
     return {sample, Ev::kNoteOff, pitch, 0.0};
+}
+// The same with the host's number for the note and its channel.
+Ev NoteOnAs(std::int64_t sample, int pitch, int velocity, int id, int channel = 0) {
+    return {sample, Ev::kNoteOn, pitch, velocity / 127.0, id, channel};
+}
+Ev NoteOffAs(std::int64_t sample, int pitch, int id, int channel = 0) {
+    return {sample, Ev::kNoteOff, pitch, 0.0, id, channel};
 }
 Ev Param(std::int64_t sample, ParamID id, double value) {
     return {sample, Ev::kParam, static_cast<int>(id), value};
@@ -144,10 +153,14 @@ class PluginHost {
                     event.type = Event::kNoteOnEvent;
                     event.noteOn.pitch = static_cast<int16>(ev.a);
                     event.noteOn.velocity = static_cast<float>(ev.value);
+                    event.noteOn.noteId = ev.id;
+                    event.noteOn.channel = static_cast<int16>(ev.channel);
                 } else {
                     event.type = Event::kNoteOffEvent;
                     event.noteOff.pitch = static_cast<int16>(ev.a);
                     event.noteOff.velocity = static_cast<float>(ev.value);
+                    event.noteOff.noteId = ev.id;
+                    event.noteOff.channel = static_cast<int16>(ev.channel);
                 }
                 CHECK(events_.addEvent(event) == kResultOk);
             }
@@ -464,23 +477,28 @@ void TestState() {
     HostScore moved;
     std::vector<double> expected;
     for(int i = 0; i < kSavedParamCount; ++i) {
+        const ParamID id = kFirstParam + static_cast<ParamID>(kSavedIndex[static_cast<std::size_t>(i)]);
         double value = 0.07 + 0.045 * i;
-        if(kFirstParam + i == kParamCoarse)
+        if(id == kParamCoarse)
             value = CoarseNormalized(7);
-        if(kFirstParam + i == kParamFreeze)
+        if(id == kParamFreeze)
             value = 0.0;
-        if(kFirstParam + i == kParamStrikeLevel)
+        if(id == kParamStrikeLevel)
             value = 0.9;
-        if(kFirstParam + i == kParamDamping)
+        if(id == kParamDamping)
             value = 1.0 - value; // the engine gets what it got before 0.1.4: a tone long enough to measure
+        if(id == kParamPolyphony)
+            value = PolyphonyNormalized(3); // 8 voices
         expected.push_back(value);
-        moved.push_back(Param(0, kFirstParam + i, value));
+        moved.push_back(Param(0, id, value));
     }
+    CHECK(expected.size() == 20 && kSavedPolyphony == 19);
     moved.push_back(Param(0, kParamPitchBend, 0.9));
     PluginHost host({rate}, moved);
     host.Run(64);
     const std::vector<char> state = SavedState(*host.processor);
-    CHECK(state == MakeState(kStateVersion, expected));
+    CHECK(kStateVersion == 3 && state == MakeState(kStateVersion, expected));
+    CHECK(host.processor->SynthEngine().Polyphony() == 8);
 
     // Loaded into a fresh instance it is that state again, and sounds the same
     // as an instance that got the values as parameter changes.
@@ -489,6 +507,7 @@ void TestState() {
     CHECK(SavedState(*loaded.processor) == state);
     loaded.AddScore({NoteOn(960, 60, 100), NoteOff(24000, 60)});
     loaded.Run(48000);
+    CHECK(loaded.processor->SynthEngine().Polyphony() == 8);
     HostScore direct = moved;
     direct.back() = Param(0, kParamPitchBend, 0.5); // the wheel is not part of a patch
     PluginHost fresh({rate}, direct);
@@ -543,28 +562,129 @@ void TestState() {
     bad = expected;
     bad[Index(kParamCoarse)] = 0.51;
     bad[Index(kParamFreeze)] = 0.7;
+    bad[kSavedPolyphony] = 0.3; // the second of five: 2 voices
     CHECK(LoadState(*host.processor, MakeState(kStateVersion, bad)) == kResultOk);
     bad[Index(kParamCoarse)] = CoarseNormalized(CoarseSemitones(0.51));
     bad[Index(kParamFreeze)] = 1.0;
+    bad[kSavedPolyphony] = PolyphonyNormalized(1);
     CHECK(SavedState(*host.processor) == MakeState(kStateVersion, bad));
+    host.Run(64);
+    CHECK(host.processor->SynthEngine().Polyphony() == 2);
 
     // A state of 0.1.0 to 0.1.3 (version 1) has Damping in the hardware's
-    // sense. It comes back mirrored, is saved as version 2, and the engine
-    // gets the very value it got before: an old project sounds the same.
-    std::vector<double> old = expected;
+    // sense. It comes back mirrored, is saved as today's version, and the
+    // engine gets the very value it got before: an old project sounds the
+    // same. Versions 1 and 2 (0.1.4, 0.1.5) end before the number of voices:
+    // they load with one voice, whatever the instance had before.
+    std::vector<double> old(expected.begin(), expected.begin() + kStateV2Values);
+    CHECK(old.size() == 19);
     old[Index(kParamDamping)] = 0.9;
     std::vector<double> mirrored = old;
     mirrored[Index(kParamDamping)] = 1.0 - 0.9;
+    mirrored.push_back(kDefaultPolyphony);
+    std::vector<double> kept = old;
+    kept.push_back(kDefaultPolyphony);
     {
-        PluginHost v1({rate});
+        PluginHost v1({rate}, {Param(0, kParamPolyphony, 1.0)});
+        v1.Run(64);
+        CHECK(v1.processor->SynthEngine().Polyphony() == 16);
         CHECK(LoadState(*v1.processor, MakeState(1, old)) == kResultOk);
         CHECK(SavedState(*v1.processor) == MakeState(kStateVersion, mirrored));
         v1.Run(64);
         CHECK(v1.processor->SynthEngine().ControlTarget(Control::Damping) == 0.9f);
-        PluginHost v2({rate});
-        CHECK(LoadState(*v2.processor, MakeState(kStateVersion, old)) == kResultOk);
+        CHECK(v1.processor->SynthEngine().Polyphony() == 1);
+        PluginHost v2({rate}, {Param(0, kParamPolyphony, 1.0)});
+        v2.Run(64);
+        CHECK(LoadState(*v2.processor, MakeState(2, old)) == kResultOk);
+        CHECK(SavedState(*v2.processor) == MakeState(kStateVersion, kept));
         v2.Run(64);
         CHECK(std::fabs(v2.processor->SynthEngine().ControlTarget(Control::Damping) - 0.1f) < 1e-6f);
+        CHECK(v2.processor->SynthEngine().Polyphony() == 1);
+        // A version 2 state cut short is damaged; one of version 3 without
+        // the number of voices too.
+        std::vector<double> cut = old;
+        cut.pop_back();
+        CHECK(LoadState(*v2.processor, MakeState(2, cut)) != kResultOk);
+        CHECK(LoadState(*v2.processor, MakeState(3, old)) != kResultOk);
+    }
+
+    // The number of voices in the plug-in: it changes with its block, keeps
+    // a chord apart, and survives switching the plug-in off and on.
+    {
+        PluginHost chord({rate}, {Param(0, kParamPolyphony, PolyphonyNormalized(2)),
+                                  Param(0, kParamBowLevel, 0.8), NoteOn(0, 48, 100),
+                                  NoteOn(0, 55, 100), NoteOn(0, 64, 100)});
+        chord.Run(24000);
+        const Engine& engine = chord.processor->SynthEngine();
+        CHECK(engine.Polyphony() == 4 && engine.ActiveVoices() == 3 && engine.HeldCount() == 3);
+        chord.AddScore({NoteOff(chord.position, 55)});
+        chord.Run(480);
+        CHECK(engine.HeldCount() == 2 && engine.Gate());
+        CHECK(chord.processor->setActive(false) == kResultOk);
+        CHECK(chord.processor->setActive(true) == kResultOk);
+        chord.Run(480);
+        CHECK(engine.Polyphony() == 4 && engine.HeldCount() == 0 && engine.ActiveVoices() == 1);
+        chord.AddScore({Param(chord.position, kParamPolyphony, 0.0), NoteOn(chord.position + 100, 60, 100),
+                        NoteOn(chord.position + 200, 67, 100)});
+        chord.Run(480);
+        CHECK(engine.Polyphony() == 1 && engine.ActiveVoices() == 1 && engine.SoundingNote() == 67);
+    }
+
+    // Two notes of one pitch from the host (EL-R09): the release of one
+    // does not end the other. Bowed and dry, so that a held key keeps its
+    // level and a released one loses it.
+    {
+        const auto level_after = [&](const HostScore& notes, int held) {
+            HostScore score = DryPatch();
+            score.push_back(Param(0, kParamPolyphony, PolyphonyNormalized(1)));
+            score.push_back(Param(0, kParamStrikeLevel, 0.0));
+            score.push_back(Param(0, kParamBowLevel, 0.9));
+            score.insert(score.end(), notes.begin(), notes.end());
+            PluginHost host({rate}, score);
+            host.Run(96000);
+            const Engine& engine = host.processor->SynthEngine();
+            CHECK(engine.Polyphony() == 2 && engine.HeldCount() == held);
+            return Level(host.right, rate, 1.5, 2.0);
+        };
+        // Numbered by the host, as VST3 has it.
+        const double both = level_after({NoteOnAs(0, 60, 100, 11), NoteOnAs(4800, 60, 100, 12)}, 2);
+        const double one = level_after({NoteOnAs(0, 60, 100, 11), NoteOnAs(4800, 60, 100, 12),
+                                        NoteOffAs(24000, 60, 11)}, 1);
+        const double none = level_after({NoteOnAs(0, 60, 100, 11), NoteOnAs(4800, 60, 100, 12),
+                                         NoteOffAs(24000, 60, 11), NoteOffAs(24000, 60, 12)}, 0);
+        CHECK(one > both - 9.0 && none < one - 20.0);
+        // Numbers from the range VST3 keeps for plug-ins are numbers too
+        // (EL-R13); a note-on with velocity 0 is the release.
+        const double reserved = level_after({NoteOnAs(0, 60, 100, -1000), NoteOnAs(4800, 60, 100, -1001),
+                                             NoteOffAs(24000, 60, -1000)}, 1);
+        const double reserved_zero = level_after({NoteOnAs(0, 60, 100, -1000), NoteOnAs(4800, 60, 100, -1001),
+                                                  NoteOnAs(24000, 60, 0, -1001)}, 1);
+        CHECK(reserved > both - 9.0 && reserved_zero > both - 9.0);
+        // One voice for a while and two again, a key in between that takes
+        // the voice and gives it back; then a release without a number
+        // (EL-R17). It is that of the older of the two, the one that sounds:
+        // no key is left on a voice.
+        level_after({NoteOnAs(0, 60, 100, 11), NoteOnAs(4800, 60, 100, 12),
+                     Param(9600, kParamPolyphony, PolyphonyNormalized(0)),
+                     NoteOnAs(14400, 67, 100, 13), NoteOffAs(19200, 67, 13),
+                     Param(24000, kParamPolyphony, PolyphonyNormalized(1)),
+                     NoteOffAs(28800, 60, -1)}, 0);
+        // Not numbered, on two channels.
+        const double channels = level_after({NoteOnAs(0, 60, 100, -1, 0), NoteOnAs(4800, 60, 100, -1, 1),
+                                             NoteOffAs(24000, 60, -1, 0)}, 1);
+        CHECK(channels > both - 9.0);
+        // A host that gives every note the number 0: the pitch still tells
+        // the notes apart, and a key struck twice is one key.
+        const double chord = level_after({NoteOnAs(0, 60, 100, 0), NoteOnAs(0, 67, 100, 0),
+                                          NoteOffAs(24000, 60, 0)}, 1);
+        const double twice = level_after({NoteOnAs(0, 60, 100, 0), NoteOnAs(4800, 60, 100, 0),
+                                          NoteOffAs(24000, 60, 0)}, 0);
+        CHECK(chord > none + 20.0 && twice < one - 20.0);
+        // A channel outside MIDI's sixteen counts as the first.
+        level_after({NoteOnAs(0, 60, 100, -1, 40), NoteOffAs(24000, 60, -1, 0)}, 0);
+        std::printf("notes: of two notes of one pitch, numbered or on two channels, the release "
+                    "of one leaves the other (level 1.5 s later: both held %.1f dB, one %.1f dB, "
+                    "none %.1f dB)\n", both, one, none);
     }
 
     // The controller reads the same state; the wheel returns to its centre.
@@ -580,7 +700,10 @@ void TestState() {
         CHECK(controller->setComponentState(&stream) == kResultOk);
     }
     for(int i = 0; i < kSavedParamCount; ++i)
-        CHECK(controller->getParamNormalized(kFirstParam + i) == expected[i]);
+        CHECK(controller->getParamNormalized(
+                  kFirstParam + static_cast<ParamID>(kSavedIndex[static_cast<std::size_t>(i)]))
+              == expected[i]);
+    CHECK(controller->getParamNormalized(kParamPolyphony) == PolyphonyNormalized(3));
     CHECK(controller->getParamNormalized(kParamPitchBend) == kDefaultPitchBend);
     {
         // The controller mirrors a version 1 state the same way.
@@ -592,6 +715,7 @@ void TestState() {
         stream.seek(0, IBStream::kIBSeekSet, &start);
         CHECK(controller->setComponentState(&stream) == kResultOk);
         CHECK(controller->getParamNormalized(kParamDamping) == mirrored[Index(kParamDamping)]);
+        CHECK(controller->getParamNormalized(kParamPolyphony) == kDefaultPolyphony); // one voice
     }
     {
         MemoryStream stream;
@@ -640,13 +764,19 @@ void TestController() {
                     {109, "Coarse", 60},      {110, "Fine", 0},       {111, "Geometry", 0},
                     {112, "Brightness", 0},   {113, "Damping", 0},    {114, "Position", 0},
                     {115, "Space", 0},        {116, "Freeze", 1},     {117, "Velocity", 0},
-                    {118, "Volume", 0},       {119, "Pitch Bend", 0}};
+                    {118, "Volume", 0},       {119, "Pitch Bend", 0}, {120, "Polyphony", 4}};
+    CHECK(kParamCount == 21);
     for(int i = 0; i < kParamCount; ++i) {
         ParameterInfo info{};
         CHECK(controller->getParameterInfo(i, info) == kResultOk);
         CHECK(info.id == expected[i].id && info.stepCount == expected[i].steps);
         CHECK(StringConvert::convert(info.title) == expected[i].title);
-        CHECK(info.flags & ParameterInfo::kCanAutomate);
+        // The number of voices is chosen in the window: a list the host shows
+        // but does not automate.
+        if(info.id == kParamPolyphony)
+            CHECK(info.flags == ParameterInfo::kIsList);
+        else
+            CHECK(info.flags & ParameterInfo::kCanAutomate);
         CHECK(info.defaultNormalizedValue == kDefaults[i]);
         CHECK(controller->getParamNormalized(info.id) == kDefaults[i]);
     }
@@ -677,6 +807,24 @@ void TestController() {
     value = 0.123;
     CHECK(!Typed(*controller, kParamGeometry, "foo", value) && !Typed(*controller, kParamCoarse, "12junk", value));
     CHECK(!Typed(*controller, kParamFreeze, "maybe", value) && value == 0.123);
+    // The number of voices: five choices, one voice the default.
+    CHECK(kDefaults[Index(kParamPolyphony)] == 0.0 && PolyphonyVoices(kDefaultPolyphony) == 1);
+    const int voices[] = {1, 2, 4, 8, 16};
+    for(int choice = 0; choice < kPolyphonyChoices; ++choice) {
+        const double normalized = PolyphonyNormalized(choice);
+        CHECK(PolyphonyIndex(normalized) == choice && PolyphonyVoices(normalized) == voices[choice]);
+        CHECK(Text(*controller, kParamPolyphony, normalized) == std::to_string(voices[choice]));
+        CHECK(Typed(*controller, kParamPolyphony, std::to_string(voices[choice]).c_str(), value)
+              && value == normalized);
+        CHECK(controller->normalizedParamToPlain(kParamPolyphony, normalized) == choice);
+        CHECK(controller->plainParamToNormalized(kParamPolyphony, choice) == normalized);
+    }
+    CHECK(PolyphonyIndex(-1.0) == 0 && PolyphonyIndex(2.0) == 4 && PolyphonyIndex(0.19) == 0
+          && PolyphonyIndex(0.21) == 1);
+    CHECK(Typed(*controller, kParamPolyphony, "8 voices", value) && PolyphonyVoices(value) == 8);
+    value = 0.123;
+    CHECK(!Typed(*controller, kParamPolyphony, "3", value) && !Typed(*controller, kParamPolyphony, "many", value)
+          && value == 0.123);
 
     // MIDI: the wheel and six controllers, on every channel of bus 0.
     ParamID id = 0;
@@ -690,6 +838,11 @@ void TestController() {
         // CC 23 drives the parameter itself, so it turns the way the knob does.
         CHECK(controller->getMidiControllerAssignment(0, channel, kMidiCcDamping, id) == kResultTrue
               && id == kParamDamping);
+        // No controller reaches the number of voices.
+        for(int32 cc = 0; cc < kCountCtrlNumber; ++cc)
+            CHECK(controller->getMidiControllerAssignment(0, channel, static_cast<CtrlNumber>(cc), id)
+                      != kResultTrue
+                  || id != kParamPolyphony);
     }
     CHECK(controller->getMidiControllerAssignment(0, 0, kCtrlModWheel, id) == kResultFalse);
     CHECK(controller->getMidiControllerAssignment(1, 0, kPitchBend, id) == kResultFalse);
@@ -703,8 +856,9 @@ void TestController() {
     status = {true, 44100.0, 48000.0, 49};
     CHECK(StatusText(status) == "Engine 48 kHz native  |  Host 44.1 kHz, converted, latency 49 samples");
     CHECK(controller->terminate() == kResultOk);
-    std::printf("controller: 20 parameters with the IDs 100..119, typed values read strictly, "
-                "pitch wheel and six MIDI controllers assigned\n");
+    std::printf("controller: 21 parameters with the IDs 100..120, typed values read strictly, "
+                "pitch wheel and six MIDI controllers assigned; Polyphony a list of 1/2/4/8/16 "
+                "that is not automated\n");
 }
 
 void TestEditorControls() {
@@ -728,6 +882,63 @@ void TestEditorControls() {
     CHECK(editor->KeyboardVisible());
     editor->SetPanel(EditorPanel::Engine);
     CHECK(editor->KeyboardVisible());
+
+    // The resize grip: a corner dragged to the size of a zoom asks for that
+    // zoom, at any display scale and within the limits. With no host to
+    // refuse the size, the zoom is taken.
+    for(const bool keys : {false, true})
+        for(const double scale : {1.0, 1.5})
+            for(const double zoom : {0.5, 0.8, 1.0, 1.37, 2.0}) {
+                const EditorSize size = EditorSizeFor(scale * zoom, keys);
+                CHECK(std::fabs(EditorZoomForCorner(size.width, size.height, scale, keys) - zoom)
+                      < 0.003);
+            }
+    CHECK(EditorZoomForCorner(10, 10, 1.0, true) == kMinEditorZoom);
+    CHECK(EditorZoomForCorner(9000, 9000, 1.0, true) == kMaxEditorZoom);
+    CHECK(editor->SetZoom(1.5) && editor->Settings().zoom == 1.5);
+    CHECK(editor->SetZoom(7.0) && editor->Settings().zoom == kMaxEditorZoom);
+    CHECK(editor->SetZoom(1.0) && editor->Settings().zoom == 1.0);
+
+    // A disabled button keeps the mouse, or its tooltip would never show,
+    // but a click does nothing.
+    int clicks = 0;
+    auto button = VSTGUI::owned(new ToggleButton(VSTGUI::CRect(0, 0, 52, 22), "POLY", false,
+                                                 [&](bool) { ++clicks; }));
+    button->SetEnabled(false);
+    VSTGUI::MouseDownEvent refused({5, 5}, VSTGUI::MouseButton::Left);
+    button->onMouseDownEvent(refused);
+    CHECK(clicks == 0 && refused.consumed && button->getMouseEnabled());
+    button->SetEnabled(true);
+    VSTGUI::MouseDownEvent taken({5, 5}, VSTGUI::MouseButton::Left);
+    button->onMouseDownEvent(taken);
+    CHECK(clicks == 1 && taken.consumed);
+
+    // The POLY button's kind: a left click steps forward, a right click
+    // back; it does not flip by itself.
+    int steps = 0;
+    auto cycle = VSTGUI::owned(new ToggleButton(VSTGUI::CRect(0, 0, 52, 22), "MONO", false,
+                                                [&](bool forward) { steps += forward ? 1 : -1; },
+                                                ToggleButton::Style::Cycle));
+    VSTGUI::MouseDownEvent forward({5, 5}, VSTGUI::MouseButton::Left);
+    cycle->onMouseDownEvent(forward);
+    cycle->onMouseDownEvent(forward);
+    CHECK(steps == 2 && forward.consumed && !cycle->On());
+    VSTGUI::MouseDownEvent back({5, 5}, VSTGUI::MouseButton::Right);
+    cycle->onMouseDownEvent(back);
+    CHECK(steps == 1 && back.consumed && !cycle->On());
+    cycle->SetTitle("POLY 8");
+    cycle->SetOn(true);
+    CHECK(cycle->Title() == "POLY 8" && cycle->On());
+    // Choosing a number of voices is an edit of the parameter; the closed
+    // window shows none.
+    CHECK(editor->ShownPolyphony() == -1);
+    for(const int choice : {3, 0, 4}) {
+        editor->ChoosePolyphony(choice);
+        CHECK(controller->getParamNormalized(kParamPolyphony) == PolyphonyNormalized(choice));
+    }
+    editor->ChoosePolyphony(5);
+    editor->ChoosePolyphony(-1);
+    CHECK(controller->getParamNormalized(kParamPolyphony) == PolyphonyNormalized(4));
 
     // A range change releases the OLD pitch exactly once, including a drag.
     std::vector<int> notes;
@@ -783,7 +994,8 @@ void TestEditorControls() {
     CHECK(controller->setState(truncated.get()) != kResultOk);
     CHECK(controller->WindowSettings().transpose == 24);
     CHECK(controller->terminate() == kResultOk);
-    std::printf("editor controls: damping knob as the parameter, independent panels/keyboard, octave releases, v1/v2 state\n");
+    std::printf("editor controls: damping knob as the parameter, independent panels/keyboard, "
+                "grip zoom, disabled buttons, octave releases, v1/v2 state\n");
 }
 
 void TestKeyboardAndStatus() {
