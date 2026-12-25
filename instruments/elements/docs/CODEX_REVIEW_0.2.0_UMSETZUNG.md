@@ -180,7 +180,7 @@ bleiben jetzt nur stehen, solange auf der Stimme eine Taste wartet.
 ## Ergebnisse
 
 Build mit Visual Studio 2026 Build Tools, Worktree `.work/elements-0.1.5/wt`
-auf `07959fe` plus die nicht committeten Änderungen.
+auf `07959fe` plus die Änderungen, die danach als `f3c0fe6` committet wurden.
 
 | | Release | Debug |
 | --- | --- | --- |
