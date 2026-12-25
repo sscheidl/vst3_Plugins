@@ -59,8 +59,8 @@ validator.
   confirmed that and found four rare cases more
   ([review](docs/CODEX_REVIEW_0.4.1.md)), which 0.4.2 fixes
   ([what was done](docs/CODEX_REVIEW_0.4.1_UMSETZUNG.md)). Built and tested
-  automatically; 0.4.2 is not reviewed yet
-  ([review brief](docs/CODEX_PRUEFAUFTRAG_0.4.2.md)) and not in a DAW yet. Nobody has looked at its new window parts: the
+  automatically; Codex released 0.4.2 with two rare points left open
+  ([review](docs/CODEX_REVIEW_0.4.2.md)); not in a DAW yet. Nobody has looked at its new window parts: the
   automatic tests check what the controls do, not how they look.
 * The [build report](docs/BUILD_REPORT_0.1.0.md) describes 0.1.0: what was
   verified then and what was not.

@@ -85,7 +85,8 @@ Bauteil (`modulation/`), das Mendelejew 0.3.0 übernehmen soll. Gebaut und
 automatisch geprüft; Codex gab 0.4.0 nicht frei (zehn Befunde, darunter
 fehlende Song-Daten bei sparsamen Hosts). 0.4.1 behebt sie; Codex
 bestätigte das und fand vier seltene Fälle (TC-R25 bis TC-R28), die 0.4.2
-behebt; 0.4.2 ist noch nicht nachgeprüft, noch nicht in einer DAW, die neuen Fensterteile hat noch niemand
+behebt; Codex hat 0.4.2 freigegeben (zwei seltene Punkte der Priorität P3,
+TC-R29 und TC-R30, bleiben für die nächste Version), noch nicht in einer DAW, die neuen Fensterteile hat noch niemand
 gesehen. Was sich wann geändert hat, steht im
 [Änderungsprotokoll](../instruments/torus-classic/CHANGELOG.md). Einzelheiten und Messwerte stehen im
 [Build-Bericht](../instruments/torus-classic/docs/BUILD_REPORT_0.1.0.md), die

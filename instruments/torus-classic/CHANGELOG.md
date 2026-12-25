@@ -1,12 +1,12 @@
 # Changes
 
-## 0.4.2 (2026-12-25, not released)
+## 0.4.2 (2026-12-25)
 
 The four findings of Codex's check of 0.4.1
 ([review](docs/CODEX_REVIEW_0.4.1.md),
 [what was done](docs/CODEX_REVIEW_0.4.1_UMSETZUNG.md)). Built and tested
-automatically; not reviewed yet
-([review brief](docs/CODEX_PRUEFAUFTRAG_0.4.2.md)), not in a DAW yet.
+automatically; released by Codex
+([review](docs/CODEX_REVIEW_0.4.2.md)); not in a DAW yet.
 
 * **More than 256 held notes** (TC-R25): one of them struck again could
   leave the envelope's key "held" after every release. Such a note is now
@@ -21,6 +21,13 @@ automatically; not reviewed yet
 
 Parameters and the state format are unchanged. Only the shell changed;
 modulation 0.1.1, engine, core and adapter are as in 0.4.1.
+
+Known, both rare (priority P3) and left for the next version: with a host
+that rounds the song position and whose blocks keep step with that rounding,
+the synchronised sources can settle up to one rounding step beside the song
+(TC-R29); if the window goes while the host is being told that a turn of the
+wheel or a Ctrl+click on a modulation ring begins, one more value follows
+(TC-R30).
 
 ## 0.4.1 (2026-12-25, not released)
 
