@@ -4,7 +4,9 @@
 // VST3 shell here and firmware elsewhere.
 //
 // What it adds to the DSP:
-//  * a monophonic voice with last-note priority: one gate, one pitch;
+//  * a monophonic voice with last-note priority: one gate, one pitch; or, by
+//    choice, up to sixteen voices, each a complete DSP part of its own with
+//    its key's gate and pitch, summed (see SetPolyphony);
 //  * the smoothing of the pots that the hardware does in its control reader;
 //  * key velocity as the hardware's STRENGTH, the pitch wheel as its FM input;
 //  * the output conversion of the hardware, without the 16-bit rounding, and
@@ -22,12 +24,14 @@
 
 namespace elements_synth {
 
-constexpr const char* kEngineVersion = "0.1.0";
+constexpr const char* kEngineVersion = "0.2.0";
 
 class Engine {
   public:
     // The largest quantum: 48 samples at 96 kHz.
     static constexpr int kMaxQuantum = 48;
+    // The most voices there can be.
+    static constexpr int kMaxVoices = 16;
     // Notes held down at once that are remembered for last-note priority.
     static constexpr int kHeldNotes = 16;
     static constexpr std::uint32_t kDefaultSeed = 0x21; // of the exciters' random generator
@@ -60,6 +64,20 @@ class Engine {
     // allocate.
     void Reset(std::uint32_t seed = kDefaultSeed);
 
+    // The number of voices, 1 to kMaxVoices; 1 at the start, and kept by
+    // Reset(). With one voice the engine is the monophonic instrument,
+    // sample for sample. With more, every key has a voice of its own: the
+    // one it had before if it is struck again, else one whose key is up, the
+    // one let go longest ago; with every key down the voice struck longest
+    // ago gives way. A voice rings on after its key went up. All voices share
+    // the controls and the pitch wheel. Voices that are silent cost nothing
+    // (the first one excepted, which always runs).
+    //
+    // A change acts at the next quantum. Voices that stay go on untouched;
+    // those that go fade out within 4 ms. Does not allocate.
+    void SetPolyphony(int voices);
+    int Polyphony() const;
+
     // A control, 0..1 (see controls.h). It glides to the value as the
     // hardware's pots do; Coarse, Freeze and Velocity act at the next quantum.
     void SetControl(Control control, float value);
@@ -67,12 +85,13 @@ class Engine {
     void JumpControl(Control control, float value);
     float ControlTarget(Control control) const;
 
-    // A key goes down, velocity 1..127. It becomes the sounding note; if the
-    // gate is already open it closes for one quantum, so that every key
-    // strikes. Other notes and velocities are ignored.
+    // A key goes down, velocity 1..127. With one voice it becomes the
+    // sounding note; if the gate is already open it closes for one quantum,
+    // so that every key strikes. Other notes and velocities are ignored.
     void NoteOn(unsigned note, unsigned velocity);
-    // A key goes up. If it was the sounding one, the most recent key still
-    // held takes over without a new strike; with none left the gate closes.
+    // A key goes up. With one voice: if it was the sounding one, the most
+    // recent key still held takes over without a new strike; with none left
+    // the gate closes. With more voices the gate of the key's voice closes.
     void NoteOff(unsigned note);
     void AllNotesOff();
     // The pitch wheel, in semitones.
@@ -82,13 +101,15 @@ class Engine {
     // The next Quantum() samples of each channel.
     void Render(float* left, float* right);
 
-    // For tests and diagnostics.
-    bool Gate() const;              // as the DSP last saw it
+    // For tests and diagnostics. With more than one voice, note, strength
+    // and pitch are those of the voice struck last.
+    bool Gate() const;              // as the DSP last saw it: of any voice
     int SoundingNote() const;       // the key that sets the pitch, -1 before the first
-    int HeldCount() const;
+    int HeldCount() const;          // keys remembered; with more voices, gates held open
+    int ActiveVoices() const;       // voices rendered in the last quantum
     float Strength() const;
     float Pitch() const;            // of the last quantum: MIDI note with tuning, without the wheel
-    float ExciterLevel() const;     // the hardware's two meters, 0..1
+    float ExciterLevel() const;     // the hardware's two meters, 0..1, of the first voice
     float ResonatorLevel() const;
     std::uint64_t RestartCount() const; // times the guard had to restart the DSP
     std::uint64_t RenderedQuanta() const;

@@ -1,5 +1,37 @@
 # Changes
 
+## 0.2.0 (2026-12-25)
+
+Polyphony, at the user's request.
+
+* Up to 16 voices. The POLY button in the window's header steps through
+  **1, 2, 4, 8 and 16** (click: more, right-click: fewer; it reads MONO or
+  POLY 2 to POLY 16 and is lit with more than one voice). One voice is the
+  default and is the instrument as it was, sample for sample, last-note
+  priority included.
+* With more than one voice every key has a voice of its own: a complete DSP
+  part, exciters, resonator and reverb, as in the hardware, sharing the
+  controls and the pitch wheel. A key struck again strikes its own voice;
+  otherwise a key takes a voice whose key is up, the one let go longest ago;
+  with every key down the voice struck longest ago gives way. A voice rings
+  on after its key went up.
+* The voices are summed as they are and pass the output stage together: a
+  note is as loud with 16 voices as with one, and loud chords are limited
+  softly there, as one loud voice always was. For dense chords turn the
+  exciter levels down; Volume sits behind the limiter.
+* Voices that are silent cost nothing: a voice beyond the first is computed
+  from its first strike until its key is up and its output has stayed below
+  -180 dBFS for a second. Measured: 3.3 % of one core per sounding voice at
+  the worst (all three exciters), 26 % with 8 and 52 % with 16 voices
+  sounding. A frozen reverb never falls silent: with Freeze on, a voice that
+  has played keeps being computed.
+* Changing the number while notes sound: voices that stay play on untouched,
+  those that go fade out within 4 ms.
+* New parameter 120, Polyphony, a list the host shows but does not automate;
+  no MIDI controller. Sound state version 3 stores it; versions 1 and 2
+  (0.1.0 to 0.1.5) load with one voice and sound as before.
+* Engine 0.2.0 (`Engine::SetPolyphony`). DSP core unchanged.
+
 ## 0.1.5 (2026-12-25)
 
 Fixes after the user's test in the DAW.

@@ -159,6 +159,8 @@ void Editor::ForgetViews() {
     keyboard_view_ = nullptr;
     keyboard_button_ = nullptr;
     freeze_button_ = nullptr;
+    polyphony_button_ = nullptr;
+    shown_polyphony_ = -1;
     octave_down_ = nullptr;
     octave_up_ = nullptr;
     resize_grip_ = nullptr;
@@ -193,23 +195,32 @@ bool PLUGIN_API Editor::open(void* parent, const PlatformType& platformType) {
     keyboard_button_->setTooltipText("Show or hide keyboard in any panel");
     const char* panel_names[] = {"ENG", "MOD", "POLY", "GEN"};
     const char* panel_tips[] = {"Engine", "Modulation",
-        "Planned: cycle 1 / 2 / 4 / 8 voices, following the Kekule findings", "Generative sequences"};
+        "Voices: 1, 2, 4, 8 or 16. Click for more, right-click for fewer",
+        "Generative sequences"};
     for(int i = 0; i < 4; ++i) {
         const CCoord left = button_left + i * (kButtonWidth + 6);
-        const bool poly = i == 2;
-        // POLY will cycle the voices, not switch panels: no panel callback.
-        // ENG, MOD and GEN are the panels 0, 1 and 2.
-        const int panel = i < 2 ? i : i - 1;
-        std::function<void(bool)> clicked;
-        if(!poly)
-            clicked = [this, panel](bool) { SetPanel(static_cast<EditorPanel>(panel)); };
-        auto* button = new ToggleButton(CRect(left, 18, left + kButtonWidth, 40),
-                                         panel_names[i], false, std::move(clicked));
+        const CRect place(left, 18, left + kButtonWidth, 40);
+        ToggleButton* button = nullptr;
+        if(i == 2) {
+            // POLY steps through the numbers of voices; it switches no panel.
+            button = polyphony_button_ = new ToggleButton(
+                place, "", false,
+                [this](bool forward) {
+                    const int choice = shown_polyphony_ + (forward ? 1 : -1);
+                    ChoosePolyphony((choice + kPolyphonyChoices) % kPolyphonyChoices);
+                },
+                ToggleButton::Style::Cycle);
+            ShowPolyphony(
+                PolyphonyIndex(controller ? controller->getParamNormalized(kParamPolyphony)
+                                          : kDefaultPolyphony));
+        } else {
+            // ENG, MOD and GEN are the panels 0, 1 and 2.
+            const int panel = i < 2 ? i : i - 1;
+            button = panel_buttons_[panel] = new ToggleButton(
+                place, panel_names[i], false,
+                [this, panel](bool) { SetPanel(static_cast<EditorPanel>(panel)); });
+        }
         button->setTooltipText(panel_tips[i]);
-        if(poly)
-            button->SetEnabled(false); // enable with the actual voice allocator
-        else
-            panel_buttons_[panel] = button;
         frame->addView(button);
     }
 
@@ -635,6 +646,31 @@ void Editor::SetFreeze(bool freeze) {
     controller->endEdit(kParamFreeze);
 }
 
+void Editor::ChoosePolyphony(int choice) {
+    if(!controller || choice < 0 || choice >= kPolyphonyChoices)
+        return;
+    const ParamValue normalized = PolyphonyNormalized(choice);
+    controller->beginEdit(kParamPolyphony);
+    controller->setParamNormalized(kParamPolyphony, normalized);
+    controller->performEdit(kParamPolyphony, normalized);
+    controller->endEdit(kParamPolyphony);
+}
+
+void Editor::ShowPolyphony(int choice) {
+    shown_polyphony_ = choice;
+    if(!polyphony_button_)
+        return;
+    // One voice is the instrument as it always was: MONO, not lit.
+    static constexpr const char* kTitles[kPolyphonyChoices] = {"MONO", "POLY 2", "POLY 4", "POLY 8",
+                                                              "POLY 16"};
+    polyphony_button_->SetTitle(kTitles[choice]);
+    polyphony_button_->SetOn(choice > 0);
+}
+
+int Editor::ShownPolyphony() const {
+    return shown_polyphony_;
+}
+
 void Editor::ShowStatus(const EngineStatus& status) {
     status_ = status;
     if(status_label_) {
@@ -661,6 +697,11 @@ void Editor::ParameterChanged(ParamID id, ParamValue normalized) {
     if(id == kParamFreeze) {
         if(freeze_button_)
             freeze_button_->SetOn(IsOn(normalized));
+        return;
+    }
+    if(id == kParamPolyphony) {
+        if(polyphony_button_)
+            ShowPolyphony(PolyphonyIndex(normalized));
         return;
     }
     for(Knob& knob : knobs_) {

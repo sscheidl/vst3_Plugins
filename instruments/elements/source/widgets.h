@@ -6,6 +6,7 @@
 #include "vstgui/lib/cview.h"
 
 #include <functional>
+#include <string>
 
 namespace elements_synth {
 
@@ -42,20 +43,28 @@ class KeyboardView : public VSTGUI::CView {
 // A small switch drawn as a rounded label: filled when on, outlined when off.
 // Disabled, it is drawn dim and ignores clicks, but still takes the mouse:
 // VSTGUI shows the tooltip only of a view that does.
+//
+// Toggle flips on a click and reports its new state. Action and Cycle do not
+// flip by themselves: Action reports a click; Cycle reports true for a left
+// click, a step forward, and false for a right click, a step back, and its
+// owner sets title and state.
 class ToggleButton : public VSTGUI::CView {
   public:
-    enum class Style { Toggle, Action, Snowflake };
+    enum class Style { Toggle, Action, Snowflake, Cycle };
     ToggleButton(const VSTGUI::CRect& size, const char* title, bool on,
                  std::function<void(bool on)> toggled, Style style = Style::Toggle);
 
     void SetOn(bool on);
+    void SetTitle(const char* title);
     void SetEnabled(bool enabled);
     bool Enabled() const { return enabled_; }
+    bool On() const { return on_; }
+    const std::string& Title() const { return title_; }
     void draw(VSTGUI::CDrawContext* context) override;
     void onMouseDownEvent(VSTGUI::MouseDownEvent& event) override;
 
   private:
-    const char* title_;
+    std::string title_;
     bool on_;
     bool enabled_ = true;
     Style style_;

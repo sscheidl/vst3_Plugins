@@ -511,6 +511,432 @@ void TestStability(double rate) {
                 rate / 1000.0, seconds, peak, last);
 }
 
+// Hertz of a MIDI note.
+double NoteHz(int note) {
+    return 440.0 * std::pow(2.0, (note - 69) / 12.0);
+}
+
+// Level in dB of the partial at a note's fundamental.
+double ToneLevel(const std::vector<float>& x, int note, double from, double to) {
+    double amplitude = 0.0;
+    const double hz = NoteHz(note);
+    PeakFrequency(x, hz * 0.99, hz * 1.01, hz * 0.0005, kRate, At(from), At(to), &amplitude);
+    return Decibel(amplitude);
+}
+
+void TestPolyphony() {
+    float l[Engine::kMaxQuantum], r[Engine::kMaxQuantum];
+    // One voice at the start; the number is clamped and survives Reset().
+    {
+        Engine engine;
+        CHECK(engine.Polyphony() == 1);
+        CHECK(engine.Prepare(kRate));
+        engine.SetPolyphony(0);
+        CHECK(engine.Polyphony() == 1);
+        engine.SetPolyphony(99);
+        CHECK(engine.Polyphony() == Engine::kMaxVoices);
+        engine.SetPolyphony(8);
+        engine.Reset();
+        CHECK(engine.Polyphony() == 8 && engine.ActiveVoices() == 0);
+        engine.Render(l, r);
+        CHECK(engine.ActiveVoices() == 1); // the first voice always runs
+    }
+
+    // One key played with sixteen voices is the monophonic instrument, sample
+    // for sample: the key keeps its voice, and the others are not computed.
+    {
+        Engine mono, many;
+        CHECK(mono.Prepare(kRate) && many.Prepare(kRate));
+        many.SetPolyphony(16);
+        Take a, b;
+        for(Engine* engine : {&mono, &many}) {
+            Take& take = engine == &mono ? a : b;
+            engine->JumpControl(Control::BowLevel, 0.5f);
+            engine->JumpControl(Control::BlowLevel, 0.4f);
+            engine->JumpControl(Control::Space, 0.7f);
+            for(int strike = 0; strike < 6; ++strike) {
+                engine->NoteOn(57, 60 + 10 * static_cast<unsigned>(strike));
+                Render(*engine, take, 0.15);
+                CHECK(engine->ActiveVoices() == 1 && engine->HeldCount() == 1);
+                if(strike % 2 == 0) {
+                    engine->NoteOff(57);
+                    Render(*engine, take, 0.1);
+                    CHECK(engine->HeldCount() == 0);
+                }
+                engine->SetControl(Control::Geometry, 0.1f * static_cast<float>(strike));
+                engine->SetPitchBend(0.3f * static_cast<float>(strike));
+            }
+        }
+        CHECK(a.left == b.left && a.right == b.right && Energy(a.right) > 1e-3);
+    }
+
+    // A chord: every key has its voice, and letting one go lets only it go.
+    {
+        Engine engine;
+        CHECK(engine.Prepare(kRate));
+        engine.SetPolyphony(4);
+        SetDry(engine);
+        engine.JumpControl(Control::StrikeLevel, 0.0f);
+        engine.JumpControl(Control::BowLevel, 0.9f);
+        engine.JumpControl(Control::Contour, 0.6f);
+        engine.JumpControl(Control::Damping, 0.6f);
+        Take take;
+        engine.NoteOn(48, 100);
+        engine.NoteOn(55, 100);
+        engine.NoteOn(64, 100);
+        Render(engine, take, 2.0);
+        CHECK(engine.ActiveVoices() == 3 && engine.HeldCount() == 3 && engine.Gate());
+        CHECK(engine.SoundingNote() == 64);
+        const double low = ToneLevel(take.right, 48, 1.0, 2.0);
+        const double mid = ToneLevel(take.right, 55, 1.0, 2.0);
+        const double high = ToneLevel(take.right, 64, 1.0, 2.0);
+        const double none = ToneLevel(take.right, 59, 1.0, 2.0); // not played
+        CHECK(low > none + 20.0 && mid > none + 20.0 && high > none + 20.0);
+        engine.NoteOff(55);
+        engine.NoteOff(70); // a key that is not down
+        Render(engine, take, 3.0);
+        CHECK(engine.HeldCount() == 2 && engine.Gate());
+        const double mid_after = ToneLevel(take.right, 55, 4.0, 5.0);
+        CHECK(mid_after < mid - 20.0);
+        // The bow of the keys still held goes on swelling.
+        const double low_after = ToneLevel(take.right, 48, 4.0, 5.0);
+        const double high_after = ToneLevel(take.right, 64, 4.0, 5.0);
+        CHECK(low_after > low - 3.0 && high_after > high - 3.0);
+        std::printf("polyphony: a bowed chord of three, fundamentals %.1f / %.1f / %.1f dB (an "
+                    "unplayed note in between %.1f dB); 3 s after the middle key went up: %.1f / "
+                    "%.1f / %.1f dB\n",
+                    low, mid, high, none, low_after, mid_after, high_after);
+        // The same key again strikes its own voice: no fourth one starts.
+        engine.NoteOn(55, 100);
+        Render(engine, take, 0.1);
+        CHECK(engine.ActiveVoices() == 3 && engine.HeldCount() == 3);
+        engine.AllNotesOff();
+        Render(engine, take, 0.01);
+        CHECK(engine.HeldCount() == 0 && !engine.Gate());
+    }
+
+    // Which voice a key gets.
+    {
+        Engine engine;
+        CHECK(engine.Prepare(kRate));
+        engine.SetPolyphony(2);
+        const auto step = [&] { engine.Render(l, r); };
+        // A voice whose key is up is taken before one that is held.
+        engine.NoteOn(60, 100);
+        step();
+        engine.NoteOff(60);
+        step();
+        engine.NoteOn(64, 100); // the voice at rest
+        step();
+        engine.NoteOn(67, 100); // the voice of 60, let go
+        step();
+        step();
+        CHECK(engine.ActiveVoices() == 2 && engine.HeldCount() == 2 && engine.SoundingNote() == 67);
+        // Both keys down, a third: the one struck longest ago, 64, gives way,
+        // with one quantum of closed gate so that the new key strikes.
+        engine.NoteOn(72, 100);
+        CHECK(engine.HeldCount() == 2);
+        step();
+        step();
+        CHECK(engine.ActiveVoices() == 2 && engine.SoundingNote() == 72 && engine.Gate());
+        engine.NoteOff(64); // its voice is gone: nothing happens
+        step();
+        CHECK(engine.HeldCount() == 2);
+        engine.NoteOff(67);
+        step();
+        CHECK(engine.HeldCount() == 1 && engine.Gate());
+        engine.NoteOff(72);
+        step();
+        CHECK(engine.HeldCount() == 0 && !engine.Gate());
+        // Down and up within one quantum still strikes.
+        engine.NoteOn(50, 100);
+        engine.NoteOff(50);
+        step();
+        CHECK(engine.Gate());
+        step();
+        CHECK(!engine.Gate());
+    }
+
+    // A voice whose sound has died away goes back to rest and is then what
+    // it was at the start: a key struck on it sounds as on a voice never
+    // used, sample for sample.
+    {
+        Engine used, fresh;
+        CHECK(used.Prepare(kRate) && fresh.Prepare(kRate));
+        int quanta = 0;
+        for(Engine* engine : {&used, &fresh}) {
+            engine->SetPolyphony(4);
+            SetDry(*engine);
+            engine->JumpControl(Control::BowLevel, 0.6f);
+            engine->NoteOn(45, 100); // the first voice, held throughout
+        }
+        used.NoteOn(52, 110);
+        used.NoteOn(59, 90);
+        for(int q = 0; q < 200; ++q)
+            used.Render(l, r);
+        CHECK(used.ActiveVoices() == 3);
+        used.NoteOff(52);
+        used.NoteOff(59);
+        quanta = 200;
+        while(used.ActiveVoices() > 1 && quanta < 2000 * 120) {
+            used.Render(l, r);
+            ++quanta;
+        }
+        CHECK(used.ActiveVoices() == 1);
+        for(int q = 0; q < quanta; ++q)
+            fresh.Render(l, r);
+        Take a, b;
+        used.NoteOn(52, 110);
+        fresh.NoteOn(52, 110);
+        Render(used, a, 0.5);
+        Render(fresh, b, 0.5);
+        CHECK(a.left == b.left && a.right == b.right && used.ActiveVoices() == 2);
+        std::printf("polyphony: two voices let go are at rest after %.1f s (below -180 dBFS for "
+                    "one second); a voice at rest plays like one never used, sample for sample\n",
+                    quanta / 2000.0);
+    }
+
+    // A voice struck for the first time strikes like one that has been
+    // running: the same key on the first voice and on a second one, which
+    // was at rest, in two engines. (The DSP glides its STRENGTH over the
+    // first block; a voice at rest is given one idle block first.)
+    for(const unsigned velocity : {20u, 64u, 127u}) {
+        Engine first, second;
+        CHECK(first.Prepare(kRate) && second.Prepare(kRate));
+        Take a, b;
+        for(Engine* engine : {&first, &second}) {
+            engine->SetPolyphony(2);
+            SetDry(*engine);
+            engine->JumpControl(Control::Velocity, 1.0f);
+            engine->JumpControl(Control::StrikeMallet, 0.55f);
+        }
+        second.NoteOn(96, 1); // takes the first voice, far away and faint
+        Render(first, a, 0.05);
+        Render(second, b, 0.05);
+        first.NoteOn(60, velocity);
+        second.NoteOn(60, velocity);
+        Render(first, a, 0.3);
+        Render(second, b, 0.3);
+        CHECK(first.ActiveVoices() == 1 && second.ActiveVoices() == 2);
+        const double warm = ToneLevel(a.right, 60, 0.06, 0.3);
+        const double cold = ToneLevel(b.right, 60, 0.06, 0.3);
+        std::printf("polyphony: velocity %3u, fundamental on the running voice %.2f dB, on a "
+                    "voice from rest %.2f dB\n", velocity, warm, cold);
+        CHECK(std::fabs(warm - cold) < 0.5);
+    }
+
+    // Fewer voices: those that stay play on untouched, the others fade out.
+    {
+        Engine engine;
+        CHECK(engine.Prepare(kRate));
+        Take take;
+        engine.SetPolyphony(8);
+        engine.JumpControl(Control::BowLevel, 0.8f);
+        engine.JumpControl(Control::Space, 0.5f);
+        for(unsigned key = 0; key < 5; ++key)
+            engine.NoteOn(48 + 5 * key, 100);
+        Render(engine, take, 1.0);
+        CHECK(engine.ActiveVoices() == 5 && engine.HeldCount() == 5);
+        float before = 0.0f;
+        for(std::size_t i = At(0.5) + 1; i < take.right.size(); ++i)
+            before = std::fmax(before, std::fabs(take.right[i] - take.right[i - 1]));
+        const std::size_t change = take.right.size();
+        engine.SetPolyphony(2);
+        CHECK(engine.HeldCount() == 2);
+        Render(engine, take, 0.004);
+        CHECK(engine.ActiveVoices() == 5); // fading
+        Render(engine, take, 0.0005);
+        CHECK(engine.ActiveVoices() == 2 && engine.HeldCount() == 2 && engine.Gate());
+        float during = 0.0f;
+        for(std::size_t i = change; i < take.right.size(); ++i)
+            during = std::fmax(during, std::fabs(take.right[i] - take.right[i - 1]));
+        CHECK(during < 2.0f * before); // no step: a fade, not a cut
+        // The two that stay are what two voices alone would have played.
+        Render(engine, take, 0.5);
+        Take two;
+        Engine pair;
+        CHECK(pair.Prepare(kRate));
+        pair.SetPolyphony(2);
+        pair.JumpControl(Control::BowLevel, 0.8f);
+        pair.JumpControl(Control::Space, 0.5f);
+        pair.NoteOn(48, 100);
+        pair.NoteOn(53, 100);
+        Render(pair, two, static_cast<double>(take.right.size()) / kRate);
+        CHECK(two.right.size() == take.right.size());
+        bool equal = true;
+        for(std::size_t i = take.right.size() - At(0.4); i < take.right.size(); ++i)
+            equal = equal && take.right[i] == two.right[i] && take.left[i] == two.left[i];
+        CHECK(equal);
+
+        // Down to one voice: the first voice keeps its key, which then is
+        // the one key held, and lets go of it like any key.
+        engine.SetPolyphony(1);
+        CHECK(engine.HeldCount() == 1 && engine.SoundingNote() == 48);
+        Render(engine, take, 0.01);
+        CHECK(engine.ActiveVoices() == 1 && engine.Gate());
+        engine.NoteOff(53); // was the second voice's
+        engine.Render(l, r);
+        CHECK(engine.Gate());
+        engine.NoteOff(48);
+        engine.Render(l, r);
+        CHECK(!engine.Gate() && engine.HeldCount() == 0);
+
+        // And up again: a key held with one voice stays held.
+        engine.NoteOn(50, 100);
+        engine.NoteOn(57, 100); // last-note priority: 57 sounds
+        engine.Render(l, r);
+        engine.Render(l, r);
+        engine.SetPolyphony(4);
+        CHECK(engine.HeldCount() == 1 && engine.SoundingNote() == 57);
+        engine.NoteOn(62, 100);
+        engine.Render(l, r);
+        CHECK(engine.ActiveVoices() == 2 && engine.HeldCount() == 2);
+        engine.NoteOff(50); // forgotten with the change
+        engine.Render(l, r);
+        CHECK(engine.HeldCount() == 2);
+        engine.NoteOff(57);
+        engine.NoteOff(62);
+        engine.Render(l, r);
+        CHECK(engine.HeldCount() == 0 && !engine.Gate());
+        std::printf("polyphony: from 8 voices to 2 the other three fade out within 4 ms (largest "
+                    "step %.4f, before %.4f) and the two that stay play on sample for sample; "
+                    "keys survive the change to one voice and back\n",
+                    during, before);
+    }
+
+    // Loud chords: the sum goes through the output stage like one voice.
+    for(const int voices : {1, 4, 8, 16}) {
+        Engine engine;
+        CHECK(engine.Prepare(kRate));
+        engine.SetPolyphony(voices);
+        engine.JumpControl(Control::Velocity, 1.0f);
+        Take take;
+        for(int key = 0; key < voices; ++key)
+            engine.NoteOn(static_cast<unsigned>(40 + 3 * key), 127);
+        Render(engine, take, 1.0); // checks every sample: finite, within full scale
+        CHECK(engine.ActiveVoices() == voices && engine.RestartCount() == 0);
+        std::size_t limited = 0;
+        for(const float x : take.right)
+            limited += std::fabs(x) > 0.7f ? 1 : 0;
+        std::printf("polyphony: %2d keys at full velocity, default sound: peak %.3f, level %.1f dB, "
+                    "%.2f %% of the samples above 0.7\n",
+                    voices, Peak(take.right), Decibel(Rms(take.right)),
+                    100.0 * static_cast<double>(limited) / static_cast<double>(take.right.size()));
+    }
+
+    // Nothing allocates: striking, stealing, changing the number, a voice
+    // going back to rest, the guard.
+    {
+        Engine engine;
+        CHECK(engine.Prepare(kRate));
+        SetDry(engine);
+        engine.JumpControl(Control::Damping, 1.0f);
+        const AllocationProbe probe;
+        engine.SetPolyphony(16);
+        Lcg random(77);
+        int most = 0;
+        for(int q = 0; q < 2000 * 4; ++q) {
+            const std::uint32_t what = random.Below(40);
+            if(what < 6)
+                engine.NoteOn(36 + random.Below(48), 1 + random.Below(127));
+            else if(what < 10)
+                engine.NoteOff(36 + random.Below(48));
+            else if(what == 10 && q % 7 == 0)
+                engine.SetPolyphony(1 << random.Below(5));
+            engine.Render(l, r);
+            most = std::max(most, engine.ActiveVoices());
+        }
+        CHECK(most == Engine::kMaxVoices);
+        engine.SetPolyphony(16);
+        for(unsigned key = 0; key < 16; ++key)
+            engine.NoteOn(40 + key, 100);
+        engine.Render(l, r);
+        engine.InjectFaultForTest();
+        engine.Render(l, r);
+        CHECK(engine.RestartCount() == 1 && engine.HeldCount() == 0 && !engine.Gate());
+        engine.Reset();
+        CHECK(probe.Count() == 0);
+
+        // What it costs to put sixteen voices back to the start at once.
+        for(unsigned key = 0; key < 16; ++key)
+            engine.NoteOn(40 + key, 100);
+        engine.Render(l, r);
+        const auto start = std::chrono::steady_clock::now();
+        engine.Reset();
+        const double spent =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        std::printf("polyphony: no allocation after Prepare(); starting a voice's DSP afresh "
+                    "takes %.1f us (16 voices at once: %.0f us; one quantum lasts 500 us)\n",
+                    1e6 * spent / 16.0, 1e6 * spent);
+    }
+}
+
+// Random notes, controls and numbers of voices, everything at once.
+void TestPolyphonicStability() {
+    Engine engine;
+    CHECK(engine.Prepare(kRate));
+    engine.SetPolyphony(16);
+    Lcg random(1601u);
+    float l[Engine::kMaxQuantum], r[Engine::kMaxQuantum];
+    float peak = 0.0f;
+    int most = 0;
+#ifdef _DEBUG
+    const int seconds = 2;
+#else
+    const int seconds = 30;
+#endif
+    for(int q = 0; q < 2000 * seconds; ++q) {
+        const std::uint32_t what = random.Below(400);
+        if(what < 30)
+            engine.NoteOn(24 + random.Below(84), 1 + random.Below(127));
+        else if(what < 55)
+            engine.NoteOff(24 + random.Below(84));
+        else if(what < 56)
+            engine.AllNotesOff();
+        else if(what < 65)
+            engine.SetControl(static_cast<Control>(random.Below(kControlCount)), random.Unit());
+        else if(what < 67)
+            engine.JumpControl(static_cast<Control>(random.Below(kControlCount)), random.Unit());
+        else if(what < 69)
+            engine.SetPitchBend(4.0f * random.Unit() - 2.0f);
+        else if(what < 70)
+            engine.SetPolyphony(1 << random.Below(5));
+        engine.Render(l, r);
+        most = std::max(most, engine.ActiveVoices());
+        for(int i = 0; i < engine.Quantum(); ++i) {
+            CHECK(std::isfinite(l[i]) && std::isfinite(r[i]));
+            peak = std::fmax(peak, std::fmax(std::fabs(l[i]), std::fabs(r[i])));
+        }
+    }
+    CHECK(peak <= 1.0f && peak > 0.05f && most == Engine::kMaxVoices);
+    CHECK(engine.RestartCount() == 0);
+    // Everything let go, the reverb not frozen: the sound dies away and every
+    // voice but the first goes back to rest.
+    engine.SetPolyphony(16);
+    engine.AllNotesOff();
+    engine.SetControl(Control::Freeze, 0.0f);
+    engine.SetControl(Control::Space, 0.3f);
+    engine.SetControl(Control::Damping, 0.3f); // the hardware's sense: a short ring
+    engine.SetControl(Control::Volume, 1.0f);
+    int quanta = 0;
+    float last = 1.0f; // the peak of the second just rendered
+    float window = 0.0f;
+    while(quanta < 2000 * 60 && (engine.ActiveVoices() > 1 || last >= 1e-4f)) {
+        engine.Render(l, r);
+        for(int i = 0; i < engine.Quantum(); ++i)
+            window = std::fmax(window, std::fmax(std::fabs(l[i]), std::fabs(r[i])));
+        if(++quanta % 2000 == 0) {
+            last = window;
+            window = 0.0f;
+        }
+    }
+    CHECK(engine.ActiveVoices() == 1 && last < 1e-4f && !engine.Gate() && engine.HeldCount() == 0);
+    std::printf("stability with up to 16 voices: %d s of random notes, controls and numbers of "
+                "voices, peak %.3f, no non-finite sample; %.1f s after the last release it is "
+                "silent and all voices but the first are at rest\n",
+                seconds, peak, quanta / 2000.0);
+}
+
 void TestGuardAndAllocations() {
     Engine engine;
     CHECK(engine.Prepare(kRate));
@@ -711,9 +1137,11 @@ void TestAdapter() {
 // How much of one processor core the engine takes: a measurement for the
 // build report, not a check.
 void MeasureLoad() {
+  for(const int voices : {1, 8, 16}) {
     for(const double rate : {48000.0, 96000.0}) {
         Engine engine;
         CHECK(engine.Prepare(rate));
+        engine.SetPolyphony(voices);
         engine.JumpControl(Control::BowLevel, 0.7f);
         engine.JumpControl(Control::BlowLevel, 0.9f);
         engine.JumpControl(Control::StrikeLevel, 0.8f);
@@ -722,23 +1150,32 @@ void MeasureLoad() {
         engine.JumpControl(Control::Brightness, 0.8f);
         float l[Engine::kMaxQuantum], r[Engine::kMaxQuantum];
 #ifdef _DEBUG
-        const double seconds = 1.0;
+        const double seconds = voices == 1 ? 1.0 : 0.25;
 #else
-        const double seconds = 20.0;
+        const double seconds = voices == 1 ? 20.0 : 5.0;
 #endif
         const int quanta = static_cast<int>(seconds * 2000.0);
+        // Every voice sounding: a key for each, struck again in turn.
+        for(int key = 1; key < voices; ++key)
+            engine.NoteOn(static_cast<unsigned>(36 + 2 * key), 100);
         const auto start = std::chrono::steady_clock::now();
         for(int q = 0; q < quanta; ++q) {
-            if(q % 1000 == 0)
-                engine.NoteOn(36 + static_cast<unsigned>(q / 1000) % 36, 100);
+            if(q % (1000 / voices) == 0) {
+                const int turn = q / (1000 / voices);
+                engine.NoteOn(voices == 1 ? 36 + static_cast<unsigned>(turn) % 36
+                                          : static_cast<unsigned>(36 + 2 * (turn % voices)),
+                              100);
+            }
             engine.Render(l, r);
         }
         const double spent =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-        std::printf("load at %.0f kHz: %.2f %% of one core (all three exciters, reverb, 52 modes; "
-                    "denormals as the host leaves them)\n",
-                    rate / 1000.0, 100.0 * spent / seconds);
+        CHECK(engine.ActiveVoices() == voices);
+        std::printf("load at %.0f kHz, %2d voice%s sounding: %.2f %% of one core (all three "
+                    "exciters, reverb, 52 modes; denormals as the host leaves them)\n",
+                    rate / 1000.0, voices, voices == 1 ? " " : "s", 100.0 * spent / seconds);
     }
+  }
 }
 
 } // namespace
@@ -752,10 +1189,12 @@ int main() {
     TestResonatorParameters();
     TestSpace();
     TestSmoothingAndVolume();
+    TestPolyphony();
     TestGuardAndAllocations();
     TestAdapter();
     TestStability(48000.0);
     TestStability(96000.0);
+    TestPolyphonicStability();
     std::printf("PASS\n");
     return 0;
 }

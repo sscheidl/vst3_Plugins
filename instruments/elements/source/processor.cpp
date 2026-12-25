@@ -83,6 +83,8 @@ void Processor::Restart(const ParameterState::Values& values) {
     // loaded meanwhile cannot mix into it.
     adapter_.Reset();
     engine_.Reset(Engine::kDefaultSeed);
+    engine_.SetPolyphony(
+        PolyphonyVoices(values[static_cast<std::size_t>(Index(kParamPolyphony))]));
     for(unsigned i = 0; i < kControlCount; ++i)
         engine_.JumpControl(static_cast<Control>(i),
                             static_cast<float>(EngineValue(static_cast<int>(i), values[i])));
@@ -149,6 +151,8 @@ void Processor::QueueParameter(int32 offset, ParamID id, double value) {
                                                static_cast<float>(EngineValue(index, value))));
     else if(id == kParamPitchBend)
         adapter_.AddEvent(offset, BendEvent(static_cast<float>(PitchBendSemitones(value))));
+    else if(id == kParamPolyphony)
+        adapter_.AddEvent(offset, PolyphonyEvent(PolyphonyVoices(value)));
 }
 
 void Processor::ReadParameterChanges(IParameterChanges& changes, int32 num_samples) {

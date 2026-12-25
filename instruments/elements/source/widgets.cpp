@@ -179,6 +179,13 @@ void ToggleButton::SetOn(bool on) {
     invalid();
 }
 
+void ToggleButton::SetTitle(const char* title) {
+    if(title_ == title)
+        return;
+    title_ = title;
+    invalid();
+}
+
 void ToggleButton::SetEnabled(bool enabled) {
     if(enabled == enabled_)
         return;
@@ -219,16 +226,27 @@ void ToggleButton::draw(CDrawContext* context) {
         StrokeRoundRect(context, area, area.getHeight() / 2.0 - 1.0, kOffFrame);
     context->setFont(font_);
     context->setFontColor(on_ ? kGap : (enabled_ ? kOffText : kLabel));
-    context->drawString(title_, area, kCenterText);
+    context->drawString(title_.c_str(), area, kCenterText);
     setDirty(false);
 }
 
 void ToggleButton::onMouseDownEvent(MouseDownEvent& event) {
+    if(style_ == Style::Cycle && event.buttonState.isRight()) {
+        event.consumed = true;
+        if(enabled_ && toggled_)
+            toggled_(false);
+        return;
+    }
     if(!event.buttonState.isLeft())
         return;
     event.consumed = true;
     if(!enabled_)
         return;
+    if(style_ == Style::Cycle) {
+        if(toggled_)
+            toggled_(true);
+        return;
+    }
     if(style_ != Style::Action)
         on_ = !on_;
     invalid();

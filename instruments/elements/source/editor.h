@@ -145,7 +145,8 @@ struct EditorCallbacks {
 };
 
 // The plug-in window: nine knobs for the exciters, nine for resonator, space
-// and playing, a small switch that freezes the reverb beside the Space knob,
+// and playing, a button that steps through the numbers of voices,
+// a small switch that freezes the reverb beside the Space knob,
 // a status line, an on-screen keyboard that a button shows and hides, and a
 // grip in the lower right corner that resizes the window.
 // The layout is fixed and drawn as vectors, so
@@ -171,6 +172,12 @@ class Editor : public Steinberg::Vst::VSTGUIEditor,
     bool KeyboardVisible() const { return settings_.keyboard; }
     void SetKeyboardTranspose(int semitones);
     void SetPanel(EditorPanel panel);
+    // Chooses the number of voices by its place in kPolyphonyVoices, as the
+    // POLY button does: an edit the host records.
+    void ChoosePolyphony(int choice);
+    // The place of the number of voices the POLY button shows; -1 while the
+    // window is closed. For tests.
+    int ShownPolyphony() const;
     // Sets the zoom the user chooses by resizing, as dragging the grip does.
     // False, with nothing changed, if the host refuses the new window size.
     bool SetZoom(double zoom);
@@ -237,6 +244,9 @@ class Editor : public Steinberg::Vst::VSTGUIEditor,
     KeyboardView* keyboard_view_ = nullptr; // views below are owned by the frame
     ToggleButton* keyboard_button_ = nullptr;
     ToggleButton* freeze_button_ = nullptr;
+    ToggleButton* polyphony_button_ = nullptr;
+    int shown_polyphony_ = -1;
+    void ShowPolyphony(int choice);
     ToggleButton* octave_down_ = nullptr;
     ToggleButton* octave_up_ = nullptr;
     ResizeGrip* resize_grip_ = nullptr;
