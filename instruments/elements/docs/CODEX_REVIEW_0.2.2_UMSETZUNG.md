@@ -118,7 +118,7 @@ klingen.
 ## Ergebnisse
 
 Build mit Visual Studio 2026 Build Tools, Worktree `.work/elements-0.1.5/wt`
-auf `f8e6861` plus die Änderungen von 0.2.3.
+auf `f8e6861` plus die Änderungen, die danach als `72b55fc` committet wurden.
 
 | | Release | Debug |
 | --- | --- | --- |
