@@ -283,10 +283,13 @@ void Processor::ReadEvents(IEventList& events, int32 num_samples) {
             continue;
         // Which note of this pitch: the host's number for it where it gives
         // one, else the channel. Two notes of one pitch can sound at once,
-        // and the release of one must not end the other (EL-R09).
+        // and the release of one must not end the other (EL-R09). The number
+        // goes on as it is: -1 says there is none (NoteKey::kNoId), and
+        // every other value is a number, the negative ones that VST3 keeps
+        // for plug-ins too (EL-R13).
         const int32 note_id = on ? event.noteOn.noteId : event.noteOff.noteId;
         const int32 channel = on ? event.noteOn.channel : event.noteOff.channel;
-        const NoteKey key{note_id >= 0 ? note_id : -1,
+        const NoteKey key{note_id,
                           static_cast<std::uint8_t>(channel >= 0 && channel < 16 ? channel : 0)};
         // Offsets outside the block or running backwards are pulled into order.
         const int32 offset = std::max(std::clamp<int32>(event.sampleOffset, 0, last), previous);

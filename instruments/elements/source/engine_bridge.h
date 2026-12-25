@@ -45,6 +45,7 @@ class EngineBridge final : public QuantumEngine {
 static_assert(kPolyphonyControl < StreamAdapter::kControlKinds);
 static_assert(kPolyphonyVoices[kPolyphonyChoices - 1] == Engine::kMaxVoices);
 static_assert(StreamAdapter::kQuantum <= Engine::kMaxQuantum);
+static_assert(EngineEvent{}.id == NoteKey::kNoId); // an event without a number says so
 
 // A note travels with its key (see NoteKey): which note of that pitch it is.
 inline EngineEvent NoteOnEvent(unsigned note, unsigned velocity, NoteKey key = {}) {

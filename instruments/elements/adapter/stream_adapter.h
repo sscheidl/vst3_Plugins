@@ -45,7 +45,7 @@ struct EngineEvent {
     std::uint8_t data = 0;    // velocity
     std::uint8_t channel = 0; // of a note
     float value = 0.0f;       // control value, or the wheel in semitones
-    std::int32_t id = -1;     // of a note: the host's number for it, negative for none
+    std::int32_t id = -1;     // of a note: the host's number for it, -1 for none
 };
 
 // What the adapter drives.

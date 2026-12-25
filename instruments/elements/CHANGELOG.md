@@ -1,5 +1,41 @@
 # Changes
 
+## 0.2.2 (2026-12-25)
+
+Fixes after Codex's follow-up check of 0.2.1
+([check](docs/CODEX_REVIEW_0.2.1_NACHPRUEFUNG.md),
+[what was done](docs/CODEX_REVIEW_0.2.1_UMSETZUNG.md)). It found the six
+faults of 0.1.5 and 0.2.0 fixed and four new ones in what 0.2.1 added.
+
+* Every note number of the host is a number, the negative ones too; only -1
+  says that a note has none. VST3 keeps -10000 to -1000 for notes that a
+  plug-in makes up, and 0.2.1 took two such notes of one pitch for one key
+  (EL-R13).
+* A key that lost its voice while it was down keeps its release: its voice
+  was taken by another key, went with a smaller number of voices, or, with
+  one voice, the key was the seventeenth held. Such a key stays silent as
+  before. In 0.2.1 its release, where the host sends it without the note's
+  number, let go the note of the same pitch that still sounded (EL-R14).
+  32 such keys are remembered; beyond that the one remembered longest is
+  dropped, and a release without a number meant for it lets go the oldest
+  sounding note of its pitch, as in 0.2.1.
+* A key that waits on a voice still fading out has no part in the fade. In
+  0.2.1 the fading tone took the pitch and velocity of the waiting key when
+  that key was dropped before it could play: by all notes off, by fewer
+  voices again, or by the guard (EL-R15). The fading tone also follows the
+  tuning knobs again while a key waits.
+* A key that waited on a fading voice and was let go before the fade ended
+  no longer keeps the voice from the next key, which in 0.2.1 took the voice
+  of a held key instead (EL-R16). The next key takes its place; with no
+  next key the first one still strikes for half a millisecond, as before.
+* Corrected in the texts: the guard has never acted in a test or measurement
+  without a fault injected for the purpose; and notes played with SPACE at
+  0.1 or above are as in 0.1.4 sample for sample only where the reverb heard
+  the same before them (EL-R08).
+* Engine 0.2.2. DSP core, adapter, parameters and states unchanged. Notes
+  without numbers on one channel play as in 0.2.0 and 0.2.1, sample for
+  sample.
+
 ## 0.2.1 (2026-12-25)
 
 Fixes after Codex's reviews of 0.1.5 and 0.2.0
@@ -21,14 +57,16 @@ Fixes after Codex's reviews of 0.1.5 and 0.2.0
 * After the guard against non-finite samples restarted a voice, a key struck
   on another voice in the next quantum strikes (EL-R11), and the other
   voices keep the controls' values during that quantum (EL-R12). The guard
-  has never acted in any test or measurement.
+  has never acted in any test or measurement without a fault injected for
+  the purpose.
 * A move of the resize grip too small for another pixel changes nothing;
   before, the window could be one pixel smaller for a moment (EL-R07).
 * Corrected, from 0.1.5: with SPACE below 0.1 the reverb, though not heard,
   goes on listening, and it now hears the centred signal. Notes played there
   and SPACE then turned up: the tail that comes in is not the one of 0.1.4,
   on either channel. Notes played with SPACE at 0.1 or above are as before,
-  sample for sample (EL-R08; see Known differences in the README).
+  sample for sample, where the reverb heard the same before them (EL-R08;
+  see Known differences in the README).
 * Engine 0.2.1, adapter 0.1.1: a note carries its number and channel. DSP
   core, parameters and states unchanged. Notes of different pitches, and a
   key struck twice by a host that does not number its notes, play as in

@@ -1,11 +1,12 @@
-# DAW-Prüfliste: Mendelejew 0.2.1 (Projekt Elements)
+# DAW-Prüfliste: Mendelejew 0.2.2 (Projekt Elements)
 
-Gilt für 0.2.1: Korrekturen aus dem Codex-Review und seinen Nachprüfungen
+Gilt für 0.2.2: Korrekturen aus dem Codex-Review und seinen Nachprüfungen
 (0.1.2), Reglerfarben (0.1.3), Oktavtasten, Damping-Richtung und Navigation
 (0.1.4), Stereobild bei kleinem Space, Tooltips gesperrter Tasten und
 Griff-Feld (0.1.5), Polyphonie (0.2.0, Abschnitt „Polyphonie"), Korrekturen
-aus Codex' Prüfung von 0.1.5 und 0.2.0 (0.2.1, Nr. P13 bis P15 und 4b); der
-Dateiname bleibt der der ersten Fassung.
+aus Codex' Prüfung von 0.1.5 und 0.2.0 (0.2.1, Nr. P13 bis P15 und 4b) und
+aus seiner Nachprüfung von 0.2.1 (0.2.2, Nr. P16); der Dateiname bleibt der
+der ersten Fassung.
 
 Was automatisch nicht prüfbar ist und in der DAW (Studio One) noch aussteht.
 Ergebnisse bitte hier eintragen: PASS, FAIL mit kurzer Beschreibung, oder
@@ -60,6 +61,7 @@ entfernen: Alle haben dieselben Klassen-IDs.
 | P13 | Neu in 0.2.1: Im Piano-Roll zwei überlappende Noten gleicher Tonhöhe (POLY 2 oder mehr, gestrichener Klang): das Ende der ersten beendet die zweite nicht; in MONO ebenso | offen |
 | P14 | Neu in 0.2.1: Bildschirmtaste halten und dieselbe Note vom MIDI-Keyboard spielen und loslassen: die Bildschirmtaste klingt weiter (ab POLY 2 als zweite Stimme) | offen |
 | P15 | Neu in 0.2.1: Akkord halten, POLY schnell herunter- und wieder hochschalten, weiterspielen: Tasten der weggefallenen Stimmen sind vergessen (neu anschlagen), die übrigen gehaltenen Töne bleiben; kein Knacks | offen |
+| P16 | Neu in 0.2.2: POLY 2, gestrichener Klang. Im Piano-Roll zwei überlappende Noten gleicher Tonhöhe und während beider eine dritte, andere Note (sie nimmt der ersten die Stimme): Am Ende der ersten Note klingt die zweite weiter, bis zu ihrem eigenen Ende; nichts bleibt hängen | offen |
 
 ## Klang
 

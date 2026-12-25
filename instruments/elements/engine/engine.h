@@ -24,14 +24,17 @@
 
 namespace elements_synth {
 
-constexpr const char* kEngineVersion = "0.2.1";
+constexpr const char* kEngineVersion = "0.2.2";
 
 // Which key a note belongs to, beyond its pitch: a host can hold two notes of
 // one pitch at the same time and let them go one by one. `id` is the host's
-// own number for the note, or negative if it has none. Number, channel and
-// pitch together are the key.
+// own number for the note, or kNoId if it has none; every other value is a
+// number, the negative ones too (VST3 keeps -10000 to -1000 for numbers that
+// a plug-in makes up, EL-R13). Number, channel and pitch together are the
+// key.
 struct NoteKey {
-    std::int32_t id = -1;
+    static constexpr std::int32_t kNoId = -1;
+    std::int32_t id = kNoId;
     std::uint8_t channel = 0;
 };
 
@@ -43,6 +46,9 @@ class Engine {
     static constexpr int kMaxVoices = 16;
     // Notes held down at once that are remembered for last-note priority.
     static constexpr int kHeldNotes = 16;
+    // Keys that lost their voice while still down, remembered until they go
+    // up (see NoteOff).
+    static constexpr int kLostKeys = 32;
     static constexpr std::uint32_t kDefaultSeed = 0x21; // of the exciters' random generator
     // The pots glide like the hardware's: this much of the way per quantum.
     static constexpr float kPotSmoothing = 0.01f;
@@ -86,8 +92,9 @@ class Engine {
     // A change acts at the next quantum. Voices that stay go on untouched;
     // those that go fade out within 4 ms and their keys are forgotten. A
     // voice that is wanted again while it still fades out is not given up
-    // for it: a key waits on it for the rest of the fade, then strikes.
-    // Does not allocate.
+    // for it: a key waits on it for the rest of the fade, then strikes. The
+    // fade itself is not touched by the key that waits, whatever becomes of
+    // it. Does not allocate.
     void SetPolyphony(int voices);
     int Polyphony() const;
 
@@ -110,6 +117,15 @@ class Engine {
     // Only this key goes up, whatever else plays its pitch. A release
     // without the host's number for a note that came with one lets go the
     // oldest such note of its channel and pitch.
+    //
+    // A key that lost its voice while it was down (its voice was taken by
+    // another key, went with a smaller number of voices, or the key was the
+    // seventeenth remembered with one voice) stays silent, but is not
+    // forgotten: its release is its own and lets go no other key, also where
+    // it comes without the number and so counts as the oldest of its pitch
+    // (EL-R14). kLostKeys of them are remembered; beyond that the one
+    // remembered longest is dropped, and a release without a number that was
+    // meant for it then lets go the oldest note of the pitch that sounds.
     void NoteOff(unsigned note, NoteKey key = {});
     void AllNotesOff();
     // The pitch wheel, in semitones.

@@ -65,6 +65,12 @@ struct Engine::Impl {
         int note = -1;               // the key that sets the pitch, -1 before the first
         NoteKey key;                 // and which key of that pitch it is
         unsigned velocity = 64;
+        // What the DSP plays: the key's note and velocity, except while the
+        // voice fades out. Then they are those of the tone that fades, and a
+        // key that waits for the end of the fade has no part in it, nor has
+        // its going away (EL-R15).
+        int dsp_note = -1;
+        unsigned dsp_velocity = 64;
         bool gate = false;           // a key holds the gate open
         bool gap_pending = false;    // one quantum with the gate closed comes first
         bool strike_pending = false; // then at least one with the gate open; while the
@@ -101,9 +107,54 @@ struct Engine::Impl {
         std::uint8_t note = 0;
         std::uint8_t velocity = 0;
         NoteKey key;
+        std::uint64_t stamp = 0; // when it was struck
     };
     Key held[kHeldNotes] = {};
     int held_count = 0;
+
+    // Keys that are down for the host but have no voice any more: another key
+    // took it, it went with a smaller number of voices, or the list above was
+    // full. They stay silent. What is kept of them is their release: it is
+    // theirs and must not let go a key that sounds (EL-R14). In the order in
+    // which they lost their voice; `stamp` is when they were struck.
+    Key lost[kLostKeys] = {};
+    int lost_count = 0;
+
+    void Lose(int note, unsigned velocity, NoteKey key, std::uint64_t stamp) {
+        if(note < 0)
+            return;
+        if(lost_count == kLostKeys) // the one remembered longest is dropped
+            DropLost(0);
+        Key& k = lost[lost_count++];
+        k.note = static_cast<std::uint8_t>(note);
+        k.velocity = static_cast<std::uint8_t>(velocity);
+        k.key = key;
+        k.stamp = stamp;
+    }
+
+    int FindLost(unsigned note, NoteKey key) const {
+        for(int i = 0; i < lost_count; ++i)
+            if(SameKey(lost[i].note, lost[i].key, note, key))
+                return i;
+        return -1;
+    }
+
+    // For a release without a number: the key struck longest ago among the
+    // lost ones that have a number, of this channel and pitch.
+    int OldestNumberedLost(unsigned note, NoteKey key) const {
+        int oldest = -1;
+        for(int i = 0; i < lost_count; ++i)
+            if(NumberedKey(lost[i].note, lost[i].key, note, key)
+               && (oldest < 0 || lost[i].stamp < lost[oldest].stamp))
+                oldest = i;
+        return oldest;
+    }
+
+    void DropLost(int index) {
+        for(int i = index + 1; i < lost_count; ++i)
+            lost[i - 1] = lost[i];
+        --lost_count;
+    }
 
     float bend_target = 0.0f, bend = 0.0f;
 
@@ -141,6 +192,8 @@ struct Engine::Impl {
         v.note = -1;
         v.key = NoteKey{};
         v.velocity = 64;
+        v.dsp_note = -1;
+        v.dsp_velocity = 64;
         v.gate = v.gap_pending = v.strike_pending = v.last_gate = false;
         v.active = false;
         v.fade_left = 0;
@@ -153,17 +206,18 @@ struct Engine::Impl {
     // Is this the key? The host's number for the note, the channel and the
     // pitch all say so (EL-R09). A host that numbers its notes tells two of
     // one pitch apart that way; one that gives every note the same number
-    // is no worse off than one that gives none.
+    // is no worse off than one that gives none. "No number" is a value of
+    // its own, NoteKey::kNoId, and compares like any other (EL-R13).
     static bool SameKey(int note, NoteKey key, unsigned other_note, NoteKey other) {
-        return (key.id < 0 ? other.id < 0 : key.id == other.id) && key.channel == other.channel
+        return key.id == other.id && key.channel == other.channel
                && note == static_cast<int>(other_note);
     }
 
     // The same pitch on the same channel, played as a note with a number of
     // the host: what a release without a number can only mean.
     static bool NumberedKey(int note, NoteKey key, unsigned other_note, NoteKey other) {
-        return other.id < 0 && key.id >= 0 && key.channel == other.channel
-               && note == static_cast<int>(other_note);
+        return other.id == NoteKey::kNoId && key.id != NoteKey::kNoId
+               && key.channel == other.channel && note == static_cast<int>(other_note);
     }
 
     // A voice that fades out is on its way to rest and plays no key, unless
@@ -178,8 +232,10 @@ struct Engine::Impl {
     // used last; else any whose key is up, the one let go longest ago (a
     // voice at rest counts as oldest); else one that is still fading out
     // after a change of the number of voices, the one nearest to its end
-    // (EL-R10); and if every key is down, the one struck longest ago gives
-    // way.
+    // (EL-R10); else one that fades out with a key waiting on it that is up
+    // again already, the one let go longest ago: that key gives up its short
+    // strike before a key that is down gives up its voice (EL-R16); and if
+    // every key is down, the one struck longest ago gives way.
     int ChooseVoice(unsigned note, NoteKey key) const {
         int chosen = -1;
         for(int i = 0; i < polyphony; ++i)
@@ -204,6 +260,12 @@ struct Engine::Impl {
         if(chosen >= 0)
             return chosen;
         for(int i = 0; i < polyphony; ++i)
+            if(voice[i].fade_left > 0 && !voice[i].gate
+               && (chosen < 0 || voice[i].stamp < voice[chosen].stamp))
+                chosen = i;
+        if(chosen >= 0)
+            return chosen;
+        for(int i = 0; i < polyphony; ++i)
             if(chosen < 0 || voice[i].stamp < voice[chosen].stamp)
                 chosen = i;
         return chosen >= 0 ? chosen : 0;
@@ -212,7 +274,7 @@ struct Engine::Impl {
     // The key goes down on this voice. If its gate is open it closes for one
     // quantum first, so that every key strikes. On a voice that fades out
     // the key waits: the fade ends first, then the voice starts afresh with
-    // it.
+    // it. Until then the DSP keeps the note that fades (see dsp_note).
     void Strike(int index, unsigned note, unsigned velocity, NoteKey key) {
         Voice& v = voice[index];
         v.note = static_cast<int>(note);
@@ -242,6 +304,7 @@ struct Engine::Impl {
 
     void ReleaseKeys() {
         held_count = 0;
+        lost_count = 0;
         for(Voice& v : voice)
             v.gate = v.gap_pending = v.strike_pending = false;
     }
@@ -365,17 +428,32 @@ void Engine::SetPolyphony(int voices) {
     voices = voices < 1 ? 1 : (voices > kMaxVoices ? kMaxVoices : voices);
     if(voices == s.polyphony)
         return;
-    s.polyphony = voices;
     // The keys remembered for last-note priority belong to one voice only.
+    // The one that sounds keeps the first voice; the others are down without
+    // a voice from here on.
+    if(s.polyphony == 1) {
+        const Impl::Voice& first = s.voice[0];
+        for(int i = 0; i < s.held_count; ++i) {
+            const Impl::Key& k = s.held[i];
+            if(!(first.gate && Impl::SameKey(first.note, first.key, k.note, k.key)))
+                s.Lose(k.note, k.velocity, k.key, k.stamp);
+        }
+    }
+    s.polyphony = voices;
     s.held_count = 0;
     // What the voices that stay are playing goes on untouched. Those that go
-    // fade out; their keys are forgotten, one that waited on a fading voice
-    // too. A voice that is one of the voices again before its fade is over
-    // finishes it all the same: see ChooseVoice().
+    // fade out with the note they have; their keys play no more, one that
+    // waited on a fading voice too. A voice that is one of the voices again
+    // before its fade is over finishes it all the same: see ChooseVoice().
     for(int i = voices; i < kMaxVoices; ++i) {
         Impl::Voice& v = s.voice[i];
-        if(v.active && v.fade_left == 0)
+        if(v.gate)
+            s.Lose(v.note, v.velocity, v.key, v.stamp);
+        if(v.active && v.fade_left == 0) {
             v.fade_left = kFadeQuanta;
+            v.dsp_note = v.note;
+            v.dsp_velocity = v.velocity;
+        }
         v.gate = v.gap_pending = v.strike_pending = false;
     }
     if(s.latest >= voices)
@@ -387,6 +465,7 @@ void Engine::SetPolyphony(int voices) {
             s.held[0].note = static_cast<std::uint8_t>(first.note);
             s.held[0].velocity = static_cast<std::uint8_t>(first.velocity);
             s.held[0].key = first.key;
+            s.held[0].stamp = first.stamp;
             s.held_count = 1;
         }
     }
@@ -446,22 +525,33 @@ void Engine::NoteOn(unsigned note, unsigned velocity, NoteKey key) {
     if(note > 127 || velocity == 0 || velocity > 127)
         return;
     Impl& s = *impl_;
+    // The key is down anew: an earlier press of it that lost its voice is
+    // over with this one.
+    if(const int was_lost = s.FindLost(note, key); was_lost >= 0)
+        s.DropLost(was_lost);
     if(s.polyphony > 1) {
-        s.Strike(s.ChooseVoice(note, key), note, velocity, key);
+        const int index = s.ChooseVoice(note, key);
+        const Impl::Voice& v = s.voice[index];
+        // Another key that is down gives way: it has no voice from here on.
+        if(v.gate && !Impl::SameKey(v.note, v.key, note, key))
+            s.Lose(v.note, v.velocity, v.key, v.stamp);
+        s.Strike(index, note, velocity, key);
         return;
     }
     s.RemoveKey(note, key);
-    if(s.held_count == kHeldNotes) { // the oldest key is forgotten
+    if(s.held_count == kHeldNotes) { // the oldest key has no place any more
+        s.Lose(s.held[0].note, s.held[0].velocity, s.held[0].key, s.held[0].stamp);
         for(int i = 1; i < kHeldNotes; ++i)
             s.held[i - 1] = s.held[i];
         --s.held_count;
     }
+    // Every key strikes: the DSP needs to see the gate closed in between.
+    s.Strike(0, note, velocity, key);
     s.held[s.held_count].note = static_cast<std::uint8_t>(note);
     s.held[s.held_count].velocity = static_cast<std::uint8_t>(velocity);
     s.held[s.held_count].key = key;
+    s.held[s.held_count].stamp = s.voice[0].stamp;
     ++s.held_count;
-    // Every key strikes: the DSP needs to see the gate closed in between.
-    s.Strike(0, note, velocity, key);
 }
 
 void Engine::NoteOff(unsigned note, NoteKey key) {
@@ -479,13 +569,24 @@ void Engine::NoteOff(unsigned note, NoteKey key) {
             }
         if(found)
             return;
+        // The key has no voice any more: this was its release.
+        if(const int was_lost = s.FindLost(note, key); was_lost >= 0) {
+            s.DropLost(was_lost);
+            return;
+        }
         // A release without the host's number, for a note that has one: the
-        // one struck longest ago.
+        // one struck longest ago, be it one that sounds or one without a
+        // voice. The latter's release lets go nothing (EL-R14).
         Impl::Voice* oldest = nullptr;
         for(Impl::Voice& v : s.voice)
             if(v.gate && Impl::NumberedKey(v.note, v.key, note, key)
                && (!oldest || v.stamp < oldest->stamp))
                 oldest = &v;
+        const int lost = s.OldestNumberedLost(note, key);
+        if(lost >= 0 && (!oldest || s.lost[lost].stamp < oldest->stamp)) {
+            s.DropLost(lost);
+            return;
+        }
         if(oldest) {
             oldest->gate = false;
             oldest->stamp = ++s.clock;
@@ -494,13 +595,26 @@ void Engine::NoteOff(unsigned note, NoteKey key) {
     }
     Impl::Voice& v = s.voice[0];
     if(!s.RemoveKey(note, key)) {
-        // As above: the oldest key of this channel and pitch that has a number.
+        if(const int was_lost = s.FindLost(note, key); was_lost >= 0) {
+            s.DropLost(was_lost);
+            return;
+        }
+        // As above: the oldest key of this channel and pitch that has a
+        // number, among those remembered and those no longer remembered.
+        int oldest = -1;
         for(int i = 0; i < s.held_count; ++i)
-            if(Impl::NumberedKey(s.held[i].note, s.held[i].key, note, key)) {
-                key = s.held[i].key;
-                s.RemoveKey(note, key);
-                break;
-            }
+            if(Impl::NumberedKey(s.held[i].note, s.held[i].key, note, key)
+               && (oldest < 0 || s.held[i].stamp < s.held[oldest].stamp))
+                oldest = i;
+        const int lost = s.OldestNumberedLost(note, key);
+        if(lost >= 0 && (oldest < 0 || s.lost[lost].stamp < s.held[oldest].stamp)) {
+            s.DropLost(lost);
+            return;
+        }
+        if(oldest < 0)
+            return;
+        key = s.held[oldest].key;
+        s.RemoveKey(note, key);
     }
     if(!v.gate || !Impl::SameKey(v.note, v.key, note, key))
         return;
@@ -562,7 +676,10 @@ void Engine::Render(float* left, float* right) {
             // voice does from Reset() on; its output is silence and not used.
             elements::PerformanceState idle;
             idle.gate = false;
-            idle.note = static_cast<float>(v.note >= 0 ? v.note : 69) + coarse + fine;
+            // (A voice sent away before it was ever rendered fades all the
+            // same, and may have a key waiting: the note is that of the fade.)
+            const int note = v.fade_left > 0 ? v.dsp_note : v.note;
+            idle.note = static_cast<float>(note >= 0 ? note : 69) + coarse + fine;
             idle.modulation = s.bend;
             idle.strength = idle_strength;
             *v.part.mutable_patch() = patch;
@@ -574,8 +691,8 @@ void Engine::Render(float* left, float* right) {
         bool gate = v.gate;
         // A voice on its way out ends what it played. A key that came
         // meanwhile waits, see below: until the fade is over the voice keeps
-        // its gate closed and the pitch and strength of its old note.
-        const bool waiting = v.fade_left > 0 && v.strike_pending;
+        // its gate closed and the note and velocity of what fades, whether
+        // the key goes on waiting or not (EL-R15).
         if(v.fade_left > 0) {
             gate = false;
         } else if(v.gap_pending) {
@@ -586,11 +703,13 @@ void Engine::Render(float* left, float* right) {
             v.strike_pending = false;
         }
         v.last_gate = gate;
-        if(!waiting) {
-            v.pitch = static_cast<float>(v.note >= 0 ? v.note : 69) + coarse + fine;
-            v.strength =
-                static_cast<float>(StrengthFor(v.velocity, s.target[Index(Control::Velocity)]));
+        if(v.fade_left == 0) {
+            v.dsp_note = v.note;
+            v.dsp_velocity = v.velocity;
         }
+        v.pitch = static_cast<float>(v.dsp_note >= 0 ? v.dsp_note : 69) + coarse + fine;
+        v.strength =
+            static_cast<float>(StrengthFor(v.dsp_velocity, s.target[Index(Control::Velocity)]));
 
         elements::PerformanceState performance;
         performance.gate = gate;

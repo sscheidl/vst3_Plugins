@@ -2,7 +2,7 @@
 
 A VST3 instrument around the modal synthesis DSP of the Mutable Instruments
 Elements module: bow, blow and strike exciters, a modal resonator, a stereo
-reverb. One voice or, since 0.2.0, up to 16, played from MIDI. Version 0.2.1, phase 1 of the project,
+reverb. One voice or, since 0.2.0, up to 16, played from MIDI. Version 0.2.2, phase 1 of the project,
 with the fixes from the Codex review of 0.1.0
 ([review](docs/CODEX_REVIEW_0.1.0.md), [what was done](docs/CODEX_REVIEW_0.1.0_UMSETZUNG.md))
 and from its follow-up check
@@ -28,8 +28,12 @@ adds a resize grip; 0.2.0 adds polyphony, 1 to 16 voices. Codex reviewed
 both ([0.1.5](docs/CODEX_REVIEW_0.1.5.md), [0.2.0](docs/CODEX_REVIEW_0.2.0.md))
 and found six faults: two notes of one pitch ended together, and five in
 rare situations. 0.2.1 fixes them
-([what was done](docs/CODEX_REVIEW_0.2.0_UMSETZUNG.md)); Codex's follow-up
-check is open ([brief](docs/CODEX_PRUEFAUFTRAG_0.2.1.md)).**
+([what was done](docs/CODEX_REVIEW_0.2.0_UMSETZUNG.md)). Codex's follow-up
+check ([check](docs/CODEX_REVIEW_0.2.1_NACHPRUEFUNG.md)) found them fixed
+and four new faults in what 0.2.1 had added: two in which a release ends
+the wrong note, two with voices that fade out. 0.2.2 fixes those
+([what was done](docs/CODEX_REVIEW_0.2.1_UMSETZUNG.md)); Codex's check of it
+is open ([brief](docs/CODEX_PRUEFAUFTRAG_0.2.2.md)).**
 Details and every measured number are in the
 [build report](docs/BUILD_REPORT_0.1.0.md); the measurements of 0.1.1 are in
 [DSP_MEASUREMENTS_0.1.1.md](docs/DSP_MEASUREMENTS_0.1.1.md).
@@ -56,7 +60,7 @@ Details and every measured number are in the
 | Plug-in | `Mendelejew.vst3`, vendor TAUREON, category Instrument, Synth |
 | Audio | No input, one stereo output: the hardware's two outputs, the sound with its stereo side added on the left and subtracted on the right. Up to SPACE 0.1 both are the same signal; the bare exciter signal the hardware has on the left there is left out (since 0.1.5). No sample beyond ±1 (0 dBFS): the engine's output is soft-limited as on the hardware, and where the host's rate needs conversion, the converted signal is clipped at ±1, which only very loud, bright patches reach |
 | MIDI out | The screen keyboard's notes, for the host to record. A note-off that the host's list cannot take is sent again in the next blocks, before any new note-on of that key |
-| MIDI | Notes with velocity, note-off, pitch wheel (±2 semitones), six controllers. One voice with last-note priority, or 2, 4, 8 or 16 voices (see Polyphony below). Two notes of one pitch are two keys if the host numbers its notes (VST3 note id) or plays them on two MIDI channels: each is let go on its own (since 0.2.1) |
+| MIDI | Notes with velocity, note-off, pitch wheel (±2 semitones), six controllers. One voice with last-note priority, or 2, 4, 8 or 16 voices (see Polyphony below). Two notes of one pitch are two keys if the host numbers its notes (VST3 note id, every value but -1) or plays them on two MIDI channels: each is let go on its own (since 0.2.1) |
 | Sample rate | The engine always runs at 48 kHz. A 48 kHz host gets its output as it is; at any other host rate a sinc converter follows (about 1 ms latency, reported to the host) |
 | Window | Two rows of knobs, the exciters' rings white, magenta and turquoise, the others orange; a status line with the rates in use, a screen keyboard, a grip in the lower right corner to resize it. The keyboard's notes reach the audio thread through a queue of 256 that always keeps room for the release of every key held down; a strike that would take that room is dropped |
 
@@ -128,8 +132,17 @@ A voice rings on after its key went up, as long as the sound lasts.
 What a key is: the pitch, the MIDI channel and, where the host gives one,
 its number for the note. Two notes of one pitch that differ in channel or
 number are two keys with a voice each while both are held, and each is let
-go on its own. The screen keyboard's keys are their own, apart from the
-host's.
+go on its own. Every number counts, the negative ones too; only -1 says
+that the note has none (since 0.2.2). The screen keyboard's keys are their
+own, apart from the host's.
+
+A key that lost its voice while it was down stays silent until it is struck
+again: another key took its voice, the voice went with a smaller number of
+voices, or, with one voice, it was the seventeenth key held. Its release is
+still its own and lets go no other note. That matters for a host that
+numbers its notes but releases them without the number: such a release is
+taken for the oldest note of its pitch and channel, sounding or not (since
+0.2.2; 32 silent keys are remembered).
 
 **Level.** The voices are added as they are and go through the output stage
 together: a note is as loud with 16 voices as with one. A loud chord is
@@ -154,7 +167,8 @@ first voice keeps its key. The remaining voices' sounds are not moved to
 other voices, and keys held on them are forgotten: press them again. A voice
 that is wanted again while it still fades out finishes its fade first; a key
 that finds no other free voice waits those few milliseconds on it (since
-0.2.1).
+0.2.1). The fade is the same with or without a key waiting; a key that is
+let go while it waits gives its place to the next one (since 0.2.2).
 
 ## Window and planned extensions (0.1.4, 0.1.5)
 
@@ -276,7 +290,9 @@ to be done at that rate.
   heard below 0.1, goes on listening there, and it now hears the centred
   signal. Notes played below 0.1 and SPACE then turned up into the reverb:
   the tail that comes in differs from that of 0.1.4, on both channels. Notes
-  played with SPACE at 0.1 or above are as before, sample for sample.
+  played with SPACE at 0.1 or above are as before, sample for sample, as
+  long as the reverb heard the same before them: a note struck above 0.1
+  while such a different tail still rings is heard together with that tail.
 * **More than one voice** is an addition; the hardware has one. Each voice
   is a complete, unchanged DSP part with a reverb of its own, not several
   resonators feeding one reverb: that keeps the core as it is and one voice
@@ -332,7 +348,7 @@ have the same class IDs. Nothing is installed automatically.
 | Test | What it shows |
 | --- | --- |
 | `elements.dsp` | The core at 32 kHz is the original, bit for bit. At 48 and 96 kHz: a single mode's ringing at every resonance and the resonator's start filters, pitch, decay of single partials, level by band, each against the original. Writes its measurements to `dsp-measurements-Release.md` in the build directory; a Debug build compares fewer scenarios and leaves the measurements out |
-| `elements.engine` | Voice and note priority, pitch, the three exciters, the resonator's parameters, reverb and freeze, smoothing, polyphony (one key with 16 voices is the monophonic instrument sample for sample, chords, which voice a key gets, voices going back to rest, changing the number, no allocation), two notes of one pitch told apart by number or channel, a key waiting on a voice that still fades out, the guard leaving the other voices as they are (each compared sample for sample with an engine that was spared the situation), 90 s of random input at 48 and 96 kHz and 30 s with up to 16 voices without a non-finite sample or a hanging note, the adapter's timing and block-size independence. Prints the load with 1, 8 and 16 voices |
+| `elements.engine` | Voice and note priority, pitch, the three exciters, the resonator's parameters, reverb and freeze, smoothing, polyphony (one key with 16 voices is the monophonic instrument sample for sample, chords, which voice a key gets, voices going back to rest, changing the number, no allocation), two notes of one pitch told apart by number (negative ones included) or channel, the release of a key that lost its voice, a key waiting on a voice that still fades out and what becomes of the fade and of the next key when it is dropped or let go, the guard leaving the other voices as they are (each compared sample for sample with an engine that was spared the situation), 90 s of random input at 48 and 96 kHz and 30 s with up to 16 voices without a non-finite sample or a hanging note, the adapter's timing and block-size independence. Prints the load with 1, 8 and 16 voices |
 | `elements.plugin` | The plug-in as a host sees it: buses, notes, two notes of one pitch with note ids or channels, velocity, pitch wheel, automation, state, block sizes, five host sample rates, 64-bit buffers, the screen keyboard's messages, a full keyboard queue (also with UI and audio threads at once) and a full or missing MIDI output list, the output bound at every host rate |
 | `elements.provenance` | The files from upstream are what `SHA256SUMS.upstream` says |
 

@@ -653,6 +653,13 @@ void TestState() {
         const double none = level_after({NoteOnAs(0, 60, 100, 11), NoteOnAs(4800, 60, 100, 12),
                                          NoteOffAs(24000, 60, 11), NoteOffAs(24000, 60, 12)}, 0);
         CHECK(one > both - 9.0 && none < one - 20.0);
+        // Numbers from the range VST3 keeps for plug-ins are numbers too
+        // (EL-R13); a note-on with velocity 0 is the release.
+        const double reserved = level_after({NoteOnAs(0, 60, 100, -1000), NoteOnAs(4800, 60, 100, -1001),
+                                             NoteOffAs(24000, 60, -1000)}, 1);
+        const double reserved_zero = level_after({NoteOnAs(0, 60, 100, -1000), NoteOnAs(4800, 60, 100, -1001),
+                                                  NoteOnAs(24000, 60, 0, -1001)}, 1);
+        CHECK(reserved > both - 9.0 && reserved_zero > both - 9.0);
         // Not numbered, on two channels.
         const double channels = level_after({NoteOnAs(0, 60, 100, -1, 0), NoteOnAs(4800, 60, 100, -1, 1),
                                              NoteOffAs(24000, 60, -1, 0)}, 1);
