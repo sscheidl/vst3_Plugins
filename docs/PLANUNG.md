@@ -192,6 +192,16 @@ weil der Auftrag es offen ließ:
 | Gemeinsamer Code | Adapter, Parameterübergabe, Texteingabe und Fenster sind Kopien aus Torus Classic 0.2.0 im eigenen Namensraum; nichts nach `common/` verschoben | Verschieben hätte Torus Classic geändert, dessen Prüfung noch läuft. Kandidaten für `common/` stehen dort im README |
 | Tests | Bitgenauer Vergleich bei 32 kHz, Messungen bei 48 und 96 kHz gegen das Original, Engine- und Plugin-Tests; keine Fenstertests | Der Nutzer prüft Optik, GUI und DAW selbst |
 
+### Messier 1
+
+Messier 1 ist eingefroren. Beta 2 mit der neuen Oberfläche hat sich im
+Praxistest in Studio One bewährt. Der Quellstand ist als
+[`messier-v1.0.0-beta.2`](https://github.com/sscheidl/vst3_Plugins/tree/messier-v1.0.0-beta.2)
+getaggt.
+
+Die regulär installierte `Messier.vst3` ist Beta 1. Der in Studio One erprobte
+Beta-2-Build ist als `Messier2.vst3` mit eigenen VST3-Klassen-IDs installiert.
+
 ## Stand des Fahrplans
 
 | Schritt | Inhalt | Stand |
