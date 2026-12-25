@@ -5,7 +5,8 @@
 Fixes after Codex's second follow-up check
 ([check of 0.2.2](docs/CODEX_REVIEW_0.2.2_NACHPRUEFUNG.md),
 [what was done](docs/CODEX_REVIEW_0.2.2_UMSETZUNG.md)). It found the four
-faults of 0.2.1 fixed and two more.
+faults of 0.2.1 fixed and two more. Codex checked and released 0.2.3
+([check](docs/CODEX_REVIEW_0.2.3_NACHPRUEFUNG.md)); not in a DAW yet.
 
 * With one voice, a key that gets the voice back when a later key is let go
   is as old as it was. In 0.2.2 it counted as young as the key it followed;

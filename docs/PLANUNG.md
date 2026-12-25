@@ -182,8 +182,8 @@ Die zweite Nachprüfung
 fand sie behoben und zwei weitere derselben Art, beide nach einem Wechsel
 der Stimmenzahl. 0.2.3 (2026-12-25) behebt sie
 ([Umsetzung](../instruments/elements/docs/CODEX_REVIEW_0.2.2_UMSETZUNG.md));
-die Prüfung von 0.2.3 steht aus
-([Prüfauftrag 0.2.3](../instruments/elements/docs/CODEX_PRUEFAUFTRAG_0.2.3.md)).
+Codex hat 0.2.3 ohne neue Befunde freigegeben
+([Nachprüfung 0.2.3](../instruments/elements/docs/CODEX_REVIEW_0.2.3_NACHPRUEFUNG.md)).
 Messwerte und Testprotokoll stehen im
 [Build-Bericht](../instruments/elements/docs/BUILD_REPORT_0.1.0.md), die
 offene Abnahme in der

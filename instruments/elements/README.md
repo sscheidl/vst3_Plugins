@@ -35,8 +35,9 @@ the wrong note, two with voices that fade out. 0.2.2 fixes those
 ([what was done](docs/CODEX_REVIEW_0.2.1_UMSETZUNG.md)). Codex's check of it
 ([check](docs/CODEX_REVIEW_0.2.2_NACHPRUEFUNG.md)) found them fixed and two
 more of the same kinds, each after a change of the number of voices. 0.2.3
-fixes those ([what was done](docs/CODEX_REVIEW_0.2.2_UMSETZUNG.md)); Codex's
-check of it is open ([brief](docs/CODEX_PRUEFAUFTRAG_0.2.3.md)).**
+fixes those ([what was done](docs/CODEX_REVIEW_0.2.2_UMSETZUNG.md)); Codex
+checked and released it, with no new findings
+([check](docs/CODEX_REVIEW_0.2.3_NACHPRUEFUNG.md)).**
 Details and every measured number are in the
 [build report](docs/BUILD_REPORT_0.1.0.md); the measurements of 0.1.1 are in
 [DSP_MEASUREMENTS_0.1.1.md](docs/DSP_MEASUREMENTS_0.1.1.md).
