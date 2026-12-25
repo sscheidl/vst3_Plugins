@@ -6,9 +6,11 @@ Please write the result to `docs/CODEX_REVIEW_0.1.5.md` in this folder.
 ## What to review
 
 Branch `elements-0.1.5`, started from `main` at `9171a13` (Mendelejew 0.1.4).
-Compare against that commit, not against the current `main`. If the branch
-has no commit yet, the changes lie uncommitted in the worktree
-`.work/elements-0.1.5/wt`.
+0.1.5 is the commit `7618fc5`: review `git diff 9171a13 7618fc5`, not a
+comparison with the current `main`. The commit after it, `19b5933`, is 0.2.0
+(polyphony) and has its own [brief](CODEX_PRUEFAUFTRAG_0.2.0.md); that brief
+also says where the code is and how to build it. The branch is local, not
+pushed, and checked out in the worktree `.work/elements-0.1.5/wt`.
 
 Only `instruments/elements/` and the Mendelejew section of `docs/PLANUNG.md`
 changed. `core/`, `adapter/`, the processor, the parameters, both state
@@ -89,7 +91,7 @@ the window in a host beyond a start-and-close smoke test.
 ## My own results
 
 Visual Studio 2026 Build Tools, Windows x64, own build directory beside the
-worktree, SDK from the main checkout. The numbers are in the staged build's
+worktree (removed since), SDK from the main checkout. The numbers are in the staged build's
 `logs/` folder (`out/elements-0.1.5/logs/`): build and validator output and
 the test runs of both configurations.
 

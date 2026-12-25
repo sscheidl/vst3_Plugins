@@ -10,18 +10,35 @@ adds it on top of 0.1.5, whose review is still open
 ([brief](CODEX_PRUEFAUFTRAG_0.1.5.md)).
 
 Branch `elements-0.1.5`, started from `main` at `9171a13` (Mendelejew 0.1.4).
-If the branch has no commit yet, everything lies uncommitted in the worktree
-`.work/elements-0.1.5/wt`: 0.1.5 and 0.2.0 together. The state of 0.1.5 alone
-is kept as a patch against `9171a13` in
-`.work/elements-0.1.5/elements-0.1.5.patch` (plus the 0.1.5 brief beside
-it), so the two can be told apart: apply the patch to a scratch copy of
-`9171a13` and compare the worktree against that. Reviewing both versions in
-one pass against `9171a13` is just as welcome.
+It has two commits: `7618fc5` is 0.1.5, `19b5933` on top of it is 0.2.0. For
+this brief review `git diff 7618fc5 19b5933`. Reviewing both versions in one
+pass against `9171a13` is just as welcome. (A later commit on the branch only
+brings these two briefs up to date.)
 
 Only `instruments/elements/` and the Mendelejew section of `docs/PLANUNG.md`
 changed. `core/` and `adapter/` are untouched (the provenance test still
 passes); so are the class IDs and the window state. Toy Piano Classic and
 Kekulé are not part of this change.
+
+## Where the code is and how to build it
+
+The branch is local, not pushed. It is checked out, clean, in the worktree
+`.work/elements-0.1.5/wt`; read it there or make your own worktree of the
+branch. The worktree has no SDK submodule, so point CMake at the main
+checkout's SDK (paths relative to the main checkout, `<build>` being your own
+directory under `.work/`):
+
+```
+cmake -S .work/elements-0.1.5/wt -B <build> -G "Visual Studio 18 2026" -A x64 ^
+      -DVST3_SDK_ROOT="<main checkout>\external\vst3sdk" ^
+      -DCMAKE_CONFIGURATION_TYPES="Debug;Release"
+cmake --build <build> --config Release
+ctest --test-dir <build> -C Release -R "^elements\."
+```
+
+The build runs Steinberg's validator on each plug-in as a post-build step.
+`elements.engine` and `elements.dsp` take about two minutes each in Release;
+in Debug the engine test takes about four.
 
 ## The design in short
 
@@ -126,8 +143,8 @@ sound. The user tests those (checklist section "Polyphonie" in
 
 ## My own results
 
-Visual Studio 2026 Build Tools, Windows x64, build directory beside the
-worktree, SDK from the main checkout. Logs of the final builds and test runs
+Visual Studio 2026 Build Tools, Windows x64, a build directory beside the
+worktree (removed since), SDK from the main checkout. Logs of the final builds and test runs
 of both configurations are in the staged build's `logs/` folder
 (`out/elements-0.2.0/logs/`).
 
