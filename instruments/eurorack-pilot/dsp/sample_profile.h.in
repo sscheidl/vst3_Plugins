@@ -1,0 +1,5 @@
+#pragma once
+
+namespace eurorack_pilot {
+inline constexpr int kSampleRoot = @EURORACK_PILOT_SAMPLE_ROOT@;
+}

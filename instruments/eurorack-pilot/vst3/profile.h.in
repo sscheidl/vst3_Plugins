@@ -1,0 +1,17 @@
+#pragma once
+
+#cmakedefine01 EURORACK_PILOT_GUI
+#cmakedefine01 EURORACK_PILOT_MOD
+#cmakedefine01 EURORACK_PILOT_GEN
+
+#define PILOT_POLY_HEADER "@POLY_header@"
+#define PILOT_MOD_HEADER "@MOD_header@"
+#define PILOT_GEN_HEADER "@GEN_header@"
+
+namespace eurorack_pilot::profile {
+inline constexpr int voices = @EURORACK_PILOT_VOICES@;
+inline constexpr bool modulation = EURORACK_PILOT_MOD;
+inline constexpr bool generator = EURORACK_PILOT_GEN;
+inline constexpr const char* engine_name = "@engine_label@";
+inline constexpr const char* effect_name = "@effect_label@";
+} // namespace eurorack_pilot::profile
