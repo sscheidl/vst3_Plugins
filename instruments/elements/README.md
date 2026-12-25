@@ -2,7 +2,7 @@
 
 A VST3 instrument around the modal synthesis DSP of the Mutable Instruments
 Elements module: bow, blow and strike exciters, a modal resonator, a stereo
-reverb. Monophonic, played from MIDI. Version 0.1.4, phase 1 of the project,
+reverb. Monophonic, played from MIDI. Version 0.1.5, phase 1 of the project,
 with the fixes from the Codex review of 0.1.0
 ([review](docs/CODEX_REVIEW_0.1.0.md), [what was done](docs/CODEX_REVIEW_0.1.0_UMSETZUNG.md))
 and from its follow-up check
@@ -21,8 +21,11 @@ playability and low observed CPU load, and raised high-note distortion for
 investigation. 0.1.4 adds keyboard range controls, reverses Damping (higher
 damps more, as in Kekulé) and navigation for future functions. Codex built
 it; Claude reviewed it ([review](docs/CLAUDE_REVIEW_0.1.4.md)) and, at the
-user's decision, reversed Damping in the parameter itself; Codex's check of
-that is open.**
+user's decision, reversed Damping in the parameter itself, which Codex
+checked without findings ([check](docs/CODEX_REVIEW_0.1.4.md)). 0.1.5 fixes
+the stereo image at low SPACE, shows the tooltips of disabled buttons and
+adds a resize grip; Codex's check of it is open
+([brief](docs/CODEX_PRUEFAUFTRAG_0.1.5.md)).**
 Details and every measured number are in the
 [build report](docs/BUILD_REPORT_0.1.0.md); the measurements of 0.1.1 are in
 [DSP_MEASUREMENTS_0.1.1.md](docs/DSP_MEASUREMENTS_0.1.1.md).
@@ -47,16 +50,17 @@ Details and every measured number are in the
 | | |
 | --- | --- |
 | Plug-in | `Mendelejew.vst3`, vendor TAUREON, category Instrument, Synth |
-| Audio | No input, one stereo output. The hardware's two outputs: left carries the sound with the stereo side, at low SPACE the exciter signal; right the main output. No sample beyond ±1 (0 dBFS): the engine's output is soft-limited as on the hardware, and where the host's rate needs conversion, the converted signal is clipped at ±1, which only very loud, bright patches reach |
+| Audio | No input, one stereo output: the hardware's two outputs, the sound with its stereo side added on the left and subtracted on the right. Up to SPACE 0.1 both are the same signal; the bare exciter signal the hardware has on the left there is left out (since 0.1.5). No sample beyond ±1 (0 dBFS): the engine's output is soft-limited as on the hardware, and where the host's rate needs conversion, the converted signal is clipped at ±1, which only very loud, bright patches reach |
 | MIDI out | The screen keyboard's notes, for the host to record. A note-off that the host's list cannot take is sent again in the next blocks, before any new note-on of that key |
 | MIDI | Notes with velocity, note-off, pitch wheel (±2 semitones), six controllers. One voice, last-note priority |
 | Sample rate | The engine always runs at 48 kHz. A 48 kHz host gets its output as it is; at any other host rate a sinc converter follows (about 1 ms latency, reported to the host) |
-| Window | Two rows of knobs, the exciters' rings white, magenta and turquoise, the others orange; a status line with the rates in use, a screen keyboard. Its notes reach the audio thread through a queue of 256 that always keeps room for the release of every key held down; a strike that would take that room is dropped |
+| Window | Two rows of knobs, the exciters' rings white, magenta and turquoise, the others orange; a status line with the rates in use, a screen keyboard, a grip in the lower right corner to resize it. The keyboard's notes reach the audio thread through a queue of 256 that always keeps room for the release of every key held down; a strike that would take that room is dropped |
 
 ## Parameters
 
 Parameter IDs are fixed. The values from 0 to 1 are the hardware's pots,
-except Damping, which turns the other way (see below).
+except Damping, which turns the other way (see below), and the lowest tenth
+of Space, where the hardware's exciter output is left out.
 
 | ID | Name | Range | Default | |
 | --- | --- | --- | --- | --- |
@@ -75,7 +79,7 @@ except Damping, which turns the other way (see below).
 | 112 | Brightness | 0..1 | 0.5 | |
 | 113 | Damping | 0..1 | 0.75 | **Higher damps more**, the sound gets shorter; the hardware's pot is the mirror image (its 0.25 is this 0.75) |
 | 114 | Position | 0..1 | 0.3 | Where the structure is excited |
-| 115 | Space | 0..1 | 0.5 | Below 0.1 dry with the exciter on the left; then stereo width; above 0.6 reverb |
+| 115 | Space | 0..1 | 0.5 | Up to 0.1 dry and the same on both channels; then stereo width; above 0.6 reverb |
 | 116 | Freeze | Off, On | Off | Freezes the reverb: what the hardware does when a voltage pushes SPACE to the top |
 | 117 | Velocity | 0..100 % | 50 % | How much the key velocity moves the hardware's STRENGTH; at 100 % from −15 dB to +15 dB around the nominal level, at 0 % not at all |
 | 118 | Volume | 0..100 % | 100 % | |
@@ -88,7 +92,7 @@ The defaults are the patch the hardware starts with. The hardware's
 attenuverters and control voltage inputs have no counterpart: there is
 nothing to patch. Its external audio inputs are not there either.
 
-## Window and planned extensions (0.1.4)
+## Window and planned extensions (0.1.4, 0.1.5)
 
 The screen keyboard starts at **C3..C5**. Its `<<` / `>>` buttons move it by
 12 semitones, from -24 to +24 relative to the old C4..C6 range. The sounding
@@ -99,13 +103,18 @@ version 1 window states remain readable. A project from 0.1.3 or before has no
 range saved and opens at the new start, C3..C5, one octave below what it
 showed.
 
+The window scales as a whole, from 50 to 200 %, keeping its proportions. Drag
+the window's edge where the host offers one, or, since 0.1.5, the grip in the
+window's lower right corner: three strokes that light up under the mouse. The
+corner follows the mouse; the upper left corner stays where it is.
+
 The five equal-sized header buttons have separate roles:
 
 | Button | Behaviour |
 | --- | --- |
 | ENG | Show the existing synthesis controls |
 | MOD | Replace those controls with the future modulation view; currently a planning placeholder |
-| POLY | Reserved and disabled; future cyclic selector **1 -> 2 -> 4 -> 8 -> 1**, without changing panels; implementation follows the Kekulé findings |
+| POLY | Reserved and disabled, drawn dim; its tooltip says what is planned: a cyclic selector **1 -> 2 -> 4 -> 8 -> 1**, without changing panels; implementation follows the Kekulé findings |
 | GEN | Replace synthesis controls with the future generative view; currently a planning placeholder |
 | KEYS | Show/hide the keyboard independently of the selected panel |
 
@@ -171,8 +180,9 @@ there with one known exception, but the plug-in does not use it: at a 96 kHz
 host it runs the engine at 48 kHz and converts. The exception: a very bright
 mallet pulse is three times as high and as narrow at 96 kHz and keeps content
 far above 16 kHz; the resonator does not respond to that, but the soft limiter
-in front of the left output does, and the exciter signal heard there at SPACE
-0 comes out 3.5 dB lower. Before the engine follows the host to 96 kHz, that
+in front of the core's left output does, and the bare exciter signal the core
+has there at SPACE 0 (which the plug-in does not play since 0.1.5) comes out
+3.5 dB lower. Before the engine follows the host to 96 kHz, that
 has to be dealt with, and the plug-in tests and a listening comparison have
 to be done at that rate.
 
@@ -195,6 +205,12 @@ to be done at that rate.
 * **Bowed and particle sounds** are driven by a random generator and differ
   from run to run by about 3 dB in the original itself. The port's averages
   lie within that.
+* **SPACE below 0.1.** The hardware fades its left output over to the bare
+  exciter signal there, so that exciter and resonator can be patched apart;
+  the right output stays the resonator. An instrument with one stereo output
+  then has its sound on the right alone. Since 0.1.5 the engine holds the DSP
+  at 0.1 instead: dry, both channels the same. The right channel is what it
+  was, sample for sample.
 * Not included: the string models and the "ominous voice" of later firmware
   versions, the hardware's "signature" (small per-unit differences derived
   from the serial number; the plug-in uses the values of an unseeded unit),

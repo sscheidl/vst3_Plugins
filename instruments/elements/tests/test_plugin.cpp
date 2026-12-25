@@ -729,6 +729,36 @@ void TestEditorControls() {
     editor->SetPanel(EditorPanel::Engine);
     CHECK(editor->KeyboardVisible());
 
+    // The resize grip: a corner dragged to the size of a zoom asks for that
+    // zoom, at any display scale and within the limits. With no host to
+    // refuse the size, the zoom is taken.
+    for(const bool keys : {false, true})
+        for(const double scale : {1.0, 1.5})
+            for(const double zoom : {0.5, 0.8, 1.0, 1.37, 2.0}) {
+                const EditorSize size = EditorSizeFor(scale * zoom, keys);
+                CHECK(std::fabs(EditorZoomForCorner(size.width, size.height, scale, keys) - zoom)
+                      < 0.003);
+            }
+    CHECK(EditorZoomForCorner(10, 10, 1.0, true) == kMinEditorZoom);
+    CHECK(EditorZoomForCorner(9000, 9000, 1.0, true) == kMaxEditorZoom);
+    CHECK(editor->SetZoom(1.5) && editor->Settings().zoom == 1.5);
+    CHECK(editor->SetZoom(7.0) && editor->Settings().zoom == kMaxEditorZoom);
+    CHECK(editor->SetZoom(1.0) && editor->Settings().zoom == 1.0);
+
+    // A disabled button keeps the mouse, or its tooltip would never show,
+    // but a click does nothing.
+    int clicks = 0;
+    auto button = VSTGUI::owned(new ToggleButton(VSTGUI::CRect(0, 0, 52, 22), "POLY", false,
+                                                 [&](bool) { ++clicks; }));
+    button->SetEnabled(false);
+    VSTGUI::MouseDownEvent refused({5, 5}, VSTGUI::MouseButton::Left);
+    button->onMouseDownEvent(refused);
+    CHECK(clicks == 0 && refused.consumed && button->getMouseEnabled());
+    button->SetEnabled(true);
+    VSTGUI::MouseDownEvent taken({5, 5}, VSTGUI::MouseButton::Left);
+    button->onMouseDownEvent(taken);
+    CHECK(clicks == 1 && taken.consumed);
+
     // A range change releases the OLD pitch exactly once, including a drag.
     std::vector<int> notes;
     auto keyboard = VSTGUI::owned(new KeyboardView(VSTGUI::CRect(0, 0, 600, 60),
@@ -783,7 +813,8 @@ void TestEditorControls() {
     CHECK(controller->setState(truncated.get()) != kResultOk);
     CHECK(controller->WindowSettings().transpose == 24);
     CHECK(controller->terminate() == kResultOk);
-    std::printf("editor controls: damping knob as the parameter, independent panels/keyboard, octave releases, v1/v2 state\n");
+    std::printf("editor controls: damping knob as the parameter, independent panels/keyboard, "
+                "grip zoom, disabled buttons, octave releases, v1/v2 state\n");
 }
 
 void TestKeyboardAndStatus() {

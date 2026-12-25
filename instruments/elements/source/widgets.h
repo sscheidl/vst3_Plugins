@@ -40,6 +40,8 @@ class KeyboardView : public VSTGUI::CView {
 };
 
 // A small switch drawn as a rounded label: filled when on, outlined when off.
+// Disabled, it is drawn dim and ignores clicks, but still takes the mouse:
+// VSTGUI shows the tooltip only of a view that does.
 class ToggleButton : public VSTGUI::CView {
   public:
     enum class Style { Toggle, Action, Snowflake };
@@ -47,15 +49,43 @@ class ToggleButton : public VSTGUI::CView {
                  std::function<void(bool on)> toggled, Style style = Style::Toggle);
 
     void SetOn(bool on);
+    void SetEnabled(bool enabled);
+    bool Enabled() const { return enabled_; }
     void draw(VSTGUI::CDrawContext* context) override;
     void onMouseDownEvent(VSTGUI::MouseDownEvent& event) override;
 
   private:
     const char* title_;
     bool on_;
+    bool enabled_ = true;
     Style style_;
     std::function<void(bool)> toggled_;
     VSTGUI::SharedPointer<VSTGUI::CFontDesc> font_;
+};
+
+// The grip in the lower right corner of the window: dragging it resizes the
+// window, which is easier to catch than the window's edge. It reports where
+// the mouse went down and every place it is dragged to, in the coordinates
+// of its parent view; what size that means is up to the editor.
+class ResizeGrip : public VSTGUI::CView {
+  public:
+    ResizeGrip(const VSTGUI::CRect& size, std::function<void(VSTGUI::CPoint)> grabbed,
+               std::function<void(VSTGUI::CPoint)> dragged);
+
+    void draw(VSTGUI::CDrawContext* context) override;
+    void onMouseDownEvent(VSTGUI::MouseDownEvent& event) override;
+    void onMouseMoveEvent(VSTGUI::MouseMoveEvent& event) override;
+    void onMouseUpEvent(VSTGUI::MouseUpEvent& event) override;
+    void onMouseCancelEvent(VSTGUI::MouseCancelEvent& event) override;
+    void onMouseEnterEvent(VSTGUI::MouseEnterEvent& event) override;
+    void onMouseExitEvent(VSTGUI::MouseExitEvent& event) override;
+
+  private:
+    void Highlight();
+
+    std::function<void(VSTGUI::CPoint)> grabbed_, dragged_;
+    bool dragging_ = false;
+    bool inside_ = false;
 };
 
 } // namespace elements_synth

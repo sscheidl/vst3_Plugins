@@ -31,6 +31,12 @@ constexpr float kStrikeTimbreTop = 0.995f;
 // SPACE at this value is what a control voltage on top of the pot reaches:
 // the reverb freezes from 1.75 on.
 constexpr float kSpaceFrozen = 2.0f;
+// Below this SPACE the hardware fades its left output over to the bare exciter
+// signal, so that exciter and resonator can be patched apart. An instrument
+// with one stereo output has no use for that: the sound sat in the right
+// channel alone. The DSP never gets less than this value, where it is dry and
+// both of its outputs carry the same signal; the right one is as it was.
+constexpr float kSpaceDry = 0.1f;
 // The second smoothing of the control reader, per control.
 constexpr float kMetaSmoothing = 0.05f;
 constexpr float kSlowSmoothing = 0.01f;
@@ -148,7 +154,7 @@ struct Engine::Impl {
                     * kSlowSmoothing;
         patch->resonator_position = position;
         space += (Constrain(SpaceTarget(), 0.0f, kSpaceFrozen) - space) * kSlowSmoothing;
-        patch->space = space;
+        patch->space = space > kSpaceDry ? space : kSpaceDry;
     }
 };
 
@@ -355,9 +361,10 @@ void Engine::Render(float* left, float* right) {
         std::fill(s.aux, s.aux + n, 0.0f);
     }
 
-    // The hardware's outputs: `aux` is the left one, `main` the right one,
-    // each through its converter (stmlib::SoftConvert, without the rounding
-    // to 16 bits): half the level, limited softly, then clipped at full scale.
+    // The hardware's outputs: `aux` is the left one, `main` the right one
+    // (the same signal up to SPACE 0.1, see kSpaceDry), each through its
+    // converter (stmlib::SoftConvert, without the rounding to 16 bits): half
+    // the level, limited softly, then clipped at full scale.
     for(int i = 0; i < n; ++i) {
         if(s.volume_ramp_left > 0) {
             s.volume += s.volume_step;

@@ -40,6 +40,7 @@ constexpr CCoord kStatusTop = 314;
 constexpr CCoord kKeyboardTop = kEditorTopHeight - 4;
 constexpr CCoord kKeyboardBottom = kEditorTopHeight + kKeyboardSectionHeight - 18;
 constexpr CCoord kButtonWidth = 52;
+constexpr CCoord kGripSize = 20; // the resize grip: the window's free lower right corner
 
 // After the last step of a drag, wait this long before telling the host the
 // project changed. Hosts may do real work for that message.
@@ -160,6 +161,7 @@ void Editor::ForgetViews() {
     freeze_button_ = nullptr;
     octave_down_ = nullptr;
     octave_up_ = nullptr;
+    resize_grip_ = nullptr;
     panel_buttons_ = {};
     for(auto& views : panel_views_)
         views.clear();
@@ -205,7 +207,7 @@ bool PLUGIN_API Editor::open(void* parent, const PlatformType& platformType) {
                                          panel_names[i], false, std::move(clicked));
         button->setTooltipText(panel_tips[i]);
         if(poly)
-            button->setMouseEnabled(false); // enable with the actual voice allocator
+            button->SetEnabled(false); // enable with the actual voice allocator
         else
             panel_buttons_[panel] = button;
         frame->addView(button);
@@ -320,6 +322,14 @@ bool PLUGIN_API Editor::open(void* parent, const PlatformType& platformType) {
                               StatusText(status_).c_str(), name_font, kDimText, kLeftText);
     frame->addView(status_label_);
 
+    // Last, so that it lies on top; LayOut() keeps it in the window's corner.
+    const CCoord bottom = EditorBaseHeight(settings_.keyboard);
+    resize_grip_ = new ResizeGrip(CRect(kWidth - kGripSize, bottom - kGripSize, kWidth, bottom),
+                                  [this](CPoint where) { GripGrabbed(where); },
+                                  [this](CPoint where) { GripDragged(where); });
+    resize_grip_->setTooltipText("Drag to resize the window (50 to 200 %)");
+    frame->addView(resize_grip_);
+
     if(!frame->open(parent, platformType)) {
         frame->forget();
         frame = nullptr;
@@ -363,13 +373,11 @@ void Editor::LayOut(int32 width, int32 height) {
         keyboard_button_->SetOn(settings_.keyboard);
     if(octave_down_) {
         octave_down_->setVisible(settings_.keyboard);
-        octave_down_->setMouseEnabled(settings_.transpose > -kKeyboardTransposeLimit);
-        octave_down_->invalid();
+        octave_down_->SetEnabled(settings_.transpose > -kKeyboardTransposeLimit);
     }
     if(octave_up_) {
         octave_up_->setVisible(settings_.keyboard);
-        octave_up_->setMouseEnabled(settings_.transpose < kKeyboardTransposeLimit);
-        octave_up_->invalid();
+        octave_up_->SetEnabled(settings_.transpose < kKeyboardTransposeLimit);
     }
     // Zooming invalidates and repaints the whole window, so only when needed.
     const double total = DisplayZoom(width, height);
@@ -378,6 +386,18 @@ void Editor::LayOut(int32 width, int32 height) {
         applied_zoom_ = total;
     }
     frame->setSize(width, height);
+    if(resize_grip_) {
+        // The corner of the window as it is, also where the content does not
+        // fill it or the keyboard has gone.
+        const CCoord right = width / total, bottom = height / total;
+        const CRect corner(right - kGripSize, bottom - kGripSize, right, bottom);
+        if(resize_grip_->getViewSize() != corner) {
+            resize_grip_->invalid(); // where it was
+            resize_grip_->setViewSize(corner);
+            resize_grip_->setMouseableArea(corner);
+            resize_grip_->invalid();
+        }
+    }
 }
 
 bool Editor::Resize() {
@@ -407,6 +427,39 @@ void Editor::SetKeyboardVisible(bool show) {
         return;
     }
     UserChanged();
+}
+
+bool Editor::SetZoom(double zoom) {
+    zoom = ClampEditorZoom(zoom);
+    if(zoom == settings_.zoom)
+        return true;
+    const double before = settings_.zoom;
+    settings_.zoom = zoom;
+    if(frame && !Resize()) {
+        settings_.zoom = before; // the host keeps the window as it is
+        return false;
+    }
+    UserChanged();
+    return true;
+}
+
+void Editor::GripGrabbed(const CPoint& where) {
+    if(!frame)
+        return;
+    const double zoom = frame->getZoom();
+    grip_offset_x_ = rect.getWidth() - where.x * zoom;
+    grip_offset_y_ = rect.getHeight() - where.y * zoom;
+}
+
+void Editor::GripDragged(const CPoint& where) {
+    if(!frame)
+        return;
+    // The mouse in pixels of the window, whatever the zoom is by now. The
+    // window's upper left corner stays where it is, so the same mouse
+    // position always asks for the same size: the drag cannot oscillate.
+    const double zoom = frame->getZoom();
+    SetZoom(EditorZoomForCorner(where.x * zoom + grip_offset_x_, where.y * zoom + grip_offset_y_,
+                                scale_, settings_.keyboard));
 }
 
 void Editor::UserChanged() {

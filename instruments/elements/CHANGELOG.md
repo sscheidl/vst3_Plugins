@@ -1,5 +1,25 @@
 # Changes
 
+## 0.1.5 (2026-12-25)
+
+Fixes after the user's test in the DAW.
+
+* SPACE below 0.1 no longer puts the sound into the right channel. The
+  hardware fades its left output over to the bare exciter signal there, so
+  that exciter and resonator can be patched apart; with one stereo output
+  that left the resonator on the right alone. The engine now holds the DSP
+  at 0.1: up to there the sound is dry and the same on both channels. The
+  right channel is as before, sample for sample, and so is everything from
+  0.1 up. No parameter, state or DSP core change.
+* A disabled button shows its tooltip: POLY (what is planned) and an octave
+  button at the end of its range (CL-R04 of Claude's review of 0.1.4). Such
+  a button is drawn dim and ignores clicks, but keeps the mouse, which
+  VSTGUI needs for the tooltip.
+* A grip in the lower right corner of the window resizes it, 50 to 200 % as
+  before. Easier to catch than the window's edge, which still works.
+* Tests: a failed check ends the test program with exit code 1 instead of a
+  crash (the program exited while VSTGUI was still set up).
+
 ## 0.1.4 (2026-11-15)
 
 * Screen keyboard starts at C3..C5; octave buttons cover -24..+24 semitones

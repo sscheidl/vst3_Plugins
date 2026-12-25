@@ -251,8 +251,9 @@ void TestExciters() {
     const double a = ToneAmplitude(bow.right, 220.0, kRate, At(1.0), At(2.0)) / Rms(bow.right, At(1.0), At(2.0));
     const double b = ToneAmplitude(blow.right, 220.0, kRate, At(1.0), At(2.0)) / Rms(blow.right, At(1.0), At(2.0));
     CHECK(a > 0.0 && b > 0.0 && std::fabs(Decibel(a) - Decibel(b)) > 1.0);
-    // The exciter signal itself is on the left output at SPACE 0.
-    CHECK(Level(blow.left, 1.0, 2.0) > -50.0 && Level(strike.left, 0.0, 0.05) > -50.0);
+    // At SPACE 0 both outputs carry the sound. The hardware has the bare
+    // exciter signal on the left one there; the instrument does not.
+    CHECK(strike.left == strike.right && bow.left == bow.right && blow.left == blow.right);
     std::printf("exciters: strike %.1f dB at the attack, bow %.1f dB and blow %.1f dB while held; "
                 "each silent again after the release\n",
                 Level(strike.right, 0.0, 0.2), Level(bow.right, 1.0, 2.0), Level(blow.right, 1.0, 2.0));
@@ -348,6 +349,7 @@ void TestSpace() {
     CHECK(engine.Prepare(kRate));
     const auto strike = [&](float space, bool freeze, double seconds) {
         engine.Reset();
+        engine.JumpControl(Control::Freeze, 0.0f); // a take before may have left it on
         engine.JumpControl(Control::Velocity, 0.0f);
         engine.JumpControl(Control::Space, space);
         engine.JumpControl(Control::Damping, 0.1f); // a short resonator: what lasts is the room
@@ -374,6 +376,41 @@ void TestSpace() {
     CHECK(Level(frozen.right, 7.0, 8.0) > Level(frozen.right, 2.0, 3.0) - 3.0);
     CHECK(Level(frozen.right, 7.0, 8.0) > -70.0);
     CHECK(Peak(frozen.right) <= 1.0f && Peak(frozen.left) <= 1.0f);
+    // Up to 0.1 the sound is dry and the same on both channels, sample for
+    // sample, and the right channel does not change on the way. Above, the
+    // channels differ but stay balanced: the sound is never on one side.
+    const Take edge = strike(0.1f, false, 1.0);
+    for(const float space : {0.0f, 0.03f, 0.05f, 0.08f}) {
+        const Take take = strike(space, false, 1.0);
+        CHECK(take.left == take.right && take.right == edge.right);
+    }
+    CHECK(edge.left == edge.right && Level(edge.left, 0.0, 0.2) > -45.0);
+    double worst_balance = 0.0;
+    for(const float space : {0.15f, 0.3f, 0.5f, 0.6f, 0.8f, 1.0f}) {
+        const Take take = strike(space, false, 1.0);
+        CHECK(take.left != take.right);
+        const double balance = Level(take.left, 0.0, 0.5) - Level(take.right, 0.0, 0.5);
+        if(std::fabs(balance) > std::fabs(worst_balance))
+            worst_balance = balance;
+        std::printf("space %.2f: left %.1f dB, right %.1f dB\n", space,
+                    Level(take.left, 0.0, 0.5), Level(take.right, 0.0, 0.5));
+    }
+    CHECK(std::fabs(worst_balance) < 3.0);
+    // Gliding down through 0.1 while a note sounds leaves no step behind:
+    // once the control has settled, the channels are equal again.
+    {
+        engine.Reset();
+        engine.JumpControl(Control::Space, 0.5f);
+        engine.JumpControl(Control::Damping, 0.9f);
+        Take take;
+        engine.NoteOn(60, 100);
+        Render(engine, take, 0.1);
+        engine.SetControl(Control::Space, 0.0f);
+        Render(engine, take, 1.0);
+        CHECK(Energy(take.right, At(0.6)) > 0.0);
+        for(std::size_t i = At(0.6); i < take.left.size(); ++i)
+            CHECK(take.left[i] == take.right[i]);
+    }
     std::printf("space: tail at 1 s %.1f dB with reverb, %.1f dB without; channels correlate "
                 "%.2f; frozen it holds (%.1f dB after 7 s)\n",
                 Level(wet.right, 1.0, 1.5), Level(dry.right, 1.0, 1.5),
