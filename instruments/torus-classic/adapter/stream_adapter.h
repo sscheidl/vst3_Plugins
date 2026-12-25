@@ -37,7 +37,7 @@
 
 namespace torus_classic {
 
-constexpr const char* kAdapterVersion = "0.2.1";
+constexpr const char* kAdapterVersion = "0.2.2";
 
 struct EngineEvent {
     // kOutputFilter is the adapter's own: it sets the low-pass of the output
@@ -64,7 +64,7 @@ class StreamAdapter {
     static constexpr int kQuantum = 12;
     static constexpr double kInternalRate = 48000.0;
     static constexpr int kNoteCapacity = 1024;   // notes waiting for their quantum
-    static constexpr int kControlKinds = 14;     // control events with index 0..13
+    static constexpr int kControlKinds = 64;     // control events with index 0..63
     static constexpr int kControlCapacity = 256; // waiting points per control, model, bend
 
     explicit StreamAdapter(QuantumEngine& engine) : engine_(engine) {}

@@ -2,9 +2,11 @@
 // costs per model with 4, 8 and 16 voices, what a model change and a change
 // of the number of voices cost, what a reset costs, how long a note takes to
 // come to rest, and what denormal numbers would cost without the adapter's
-// flush-to-zero. The numbers hold for this machine and build only.
+// flush-to-zero; and what the modulation costs. The numbers hold for this
+// machine and build only.
 //
-// Usage: bench_torus_classic [seconds per measurement, default 20]
+// Usage: bench_torus_classic [seconds per measurement, default 20] [mod]
+// With "mod" as second argument only the modulation is measured.
 
 #include "dry_engine.h"
 #include "engine_bridge.h"
@@ -14,6 +16,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 #include <xmmintrin.h>
 
@@ -270,9 +273,103 @@ void Denormals() {
 
 } // namespace
 
+// What the modulation costs: the sources alone, and the instrument with all
+// five knobs listening against the instrument with none.
+void Modulating(double seconds) {
+    const auto source = [](ModSource s) {
+        return ModStepNormalized(static_cast<int>(s), kModSourceCount - 1);
+    };
+    // Every source at work, every knob listening to another one.
+    const auto set_up = [&](auto&& set) {
+        const ModSource sources[kModTargetCount] = {ModSource::Lfo2, ModSource::Lfo1,
+                                                    ModSource::Envelope, ModSource::Mix,
+                                                    ModSource::SampleHold};
+        for(int target = 0; target < kModTargetCount; ++target) {
+            set(ModTargetSource(target), source(sources[target]));
+            set(ModTargetDepth(target), target == kModTargetTune ? 0.55 : 0.8);
+        }
+        set(kModLfo1Rate, ModRateNormalized(6.0));
+        set(kModLfo1RateSource, source(ModSource::Lfo2));
+        set(kModLfo1RateDepth, 0.9);
+        set(kModSampleHoldRate, ModRateNormalized(12.0));
+        set(kModSampleHoldSmooth, 0.3);
+        set(kModMixASource, source(ModSource::Lfo1));
+        set(kModMixADepth, 1.0);
+        set(kModMixBSource, source(ModSource::Envelope));
+        set(kModMixBDepth, 1.0);
+        set(kModMixMode, 1.0);
+    };
+    {
+        Modulation modulation;
+        modulation.Prepare(DryEngine::kSampleRate / kQ);
+        modulation.Reset();
+        set_up([&](unsigned setting, double value) { modulation.Set(setting, value); });
+        modulation.SetGate(true);
+        modulation.NoteOn(100);
+        const long long ticks = 4000 * 600; // ten minutes of audio
+        float sum = 0.0f;
+        const auto start = Clock::now();
+        for(long long tick = 0; tick < ticks; ++tick) {
+            if(tick % 2000 == 0)
+                modulation.NoteOn(100);
+            modulation.Tick();
+            sum += modulation.Amount(static_cast<int>(tick % kModTargetCount));
+        }
+        const double spent = Microseconds(Clock::now() - start);
+        std::printf("\nThe modulation's sources alone, all at work, five targets: %.1f ns per "
+                    "tick (one per 12-sample quantum), %.4f %% of real time. (checksum %g)\n",
+                    1000.0 * spent / static_cast<double>(ticks),
+                    100.0 * spent / (static_cast<double>(ticks) * kQuantumBudget),
+                    static_cast<double>(sum));
+    }
+    std::printf("The instrument at 48 kHz, every voice re-struck twice a second, %.0f s of "
+                "audio per row: without modulation, and with all five knobs modulated.\n",
+                seconds);
+    std::printf("  model                voices  plain      modulated  difference\n");
+    for(const int model : {0, 1, 3}) {
+        for(const unsigned voices : {4u, 16u}) {
+            double load[2] = {};
+            for(int modulated = 0; modulated < 2; ++modulated) {
+                DryEngine engine;
+                engine.Reset();
+                engine.JumpModel(static_cast<unsigned>(model));
+                engine.JumpPolyphony(voices);
+                EngineBridge bridge(engine);
+                if(modulated)
+                    set_up([&](unsigned setting, double value) {
+                        bridge.JumpModSetting(setting, value);
+                    });
+                StreamAdapter adapter(bridge);
+                adapter.Prepare(48000.0);
+                adapter.AddEvent(0, ModControlEvent(kModGateControl, 1.0));
+                const int block = 64;
+                std::vector<float> left(block), right(block);
+                const auto total = static_cast<long long>(seconds * 48000.0);
+                const auto start = Clock::now();
+                for(long long done = 0; done < total; done += block) {
+                    if(done % 24000 < block)
+                        for(unsigned i = 0; i < voices; ++i)
+                            adapter.AddEvent(0, NoteEvent(36 + static_cast<unsigned>(model)
+                                                              + 3 * i + (i % 4),
+                                                          100));
+                    adapter.Process(left.data(), right.data(), block);
+                }
+                load[modulated] = 100.0 * Microseconds(Clock::now() - start) / (seconds * 1e6);
+            }
+            std::printf("  %-20s %-6u  %6.2f %%   %6.2f %%   %+6.2f %%\n", kNames[model], voices,
+                        load[0], load[1], load[1] - load[0]);
+        }
+    }
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     const double seconds = argc > 1 ? std::atof(argv[1]) : 20.0;
+    if(argc > 2 && std::strcmp(argv[2], "mod") == 0) {
+        const Flush flush(true); // as the adapter renders
+        Modulating(seconds);
+        return 0;
+    }
 #ifdef NDEBUG
     std::printf("Torus Classic benchmark, optimised build.\n\n");
 #else
@@ -286,5 +383,6 @@ int main(int argc, char** argv) {
     Resets(2000);
     Idle();
     Denormals();
+    Modulating(seconds);
     return 0;
 }

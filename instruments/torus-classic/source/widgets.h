@@ -1,12 +1,17 @@
 // The window's own controls, drawn as vectors: the screen keyboard, the KEYS
-// switch, the tuning lock, the model selector and the choice of the number
-// of voices. Keyboard and switch follow Toy Piano Classic.
+// switch, the tuning lock, the model selector, the choice of the number of
+// voices and, for the modulation, the small ring that is every modulation
+// input and the knob that shows what its input does to it. Keyboard and
+// switch follow Toy Piano Classic.
 #pragma once
 
 #include "vstgui/lib/cfont.h"
+#include "vstgui/lib/controls/cknob.h"
 #include "vstgui/lib/cview.h"
 
 #include <functional>
+#include <string>
+#include <vector>
 
 namespace torus_classic {
 
@@ -102,6 +107,95 @@ class ChoiceSelector : public VSTGUI::CView {
     int count_, choice_;
     std::function<void(int)> chosen_;
     VSTGUI::SharedPointer<VSTGUI::CFontDesc> font_;
+};
+
+// A modulation input: a small ring. It is the attenuverter of what it sits
+// beside: the arc from the top shows the depth, to the right for positive,
+// to the left for negative. A click (or a right click) opens the list of
+// sources; dragging up and down or the mouse wheel sets the depth in steps
+// of 1 %; Ctrl and a click sets it to none. Without a source the ring is
+// dim; the depth is kept. Every modulation input in the window is this view.
+class ModRing : public VSTGUI::CView {
+  public:
+    struct Callbacks {
+        std::function<void(int source)> choose; // a source was picked from the list
+        std::function<void()> begin;            // a change of the depth begins
+        std::function<void(double depth)> change;
+        std::function<void()> end;
+    };
+    // `name` is what the input acts on, for the tooltip. `offer_mix` is false
+    // for the mixer's own inputs, which cannot listen to the mixer.
+    ModRing(const VSTGUI::CRect& size, std::string name, bool offer_mix, Callbacks callbacks);
+
+    // Shows another source or depth, without calling back.
+    void SetSource(int source);
+    void SetDepth(double depth);
+    int Source() const { return source_; }
+    double Depth() const { return depth_; }
+    // The sources the list offers, in its order.
+    const std::vector<int>& Offered() const { return offered_; }
+    // Ends a drag that is under way: before the view goes away.
+    void EndDrag();
+
+    void draw(VSTGUI::CDrawContext* context) override;
+    void onMouseDownEvent(VSTGUI::MouseDownEvent& event) override;
+    void onMouseMoveEvent(VSTGUI::MouseMoveEvent& event) override;
+    void onMouseUpEvent(VSTGUI::MouseUpEvent& event) override;
+    void onMouseCancelEvent(VSTGUI::MouseCancelEvent& event) override;
+    void onMouseWheelEvent(VSTGUI::MouseWheelEvent& event) override;
+
+    // A drag of this many pixels covers the whole depth, -100 to +100 %.
+    static constexpr double kDragPixels = 200.0;
+    // The mouse may move this far, in pixels, and a click is still a click.
+    static constexpr double kClickSlack = 3.0;
+
+  private:
+    void UpdateTooltip();
+    void OpenList();
+    void Edit(double depth);
+
+    std::string name_;
+    std::vector<int> offered_;
+    Callbacks callbacks_;
+    int source_ = 0;
+    double depth_ = 0.0;
+    bool pressed_ = false, dragging_ = false;
+    VSTGUI::CPoint press_point_;
+    double press_depth_ = 0.0;
+};
+
+// A knob that can be modulated: beside what a knob shows anyway, a thin arc
+// outside its ring marks the range its input sweeps, and a dot on that arc
+// the value it sounds at right now.
+class ModKnob : public VSTGUI::CKnob {
+  public:
+    ModKnob(const VSTGUI::CRect& size, VSTGUI::IControlListener* listener, int32_t tag,
+            int32_t style);
+
+    // The range, as distances from the knob's own value in its travel (0..1):
+    // `low` at or below 0, `high` at or above. Not shown: no arc, no dot.
+    void SetModRange(bool shown, double low, double high);
+    // Where the dot goes, 0..1. It shows once a value has arrived.
+    void SetModValue(double sounding);
+    bool ModShown() const { return shown_; }
+    double ModLow() const { return low_; }
+    double ModHigh() const { return high_; }
+    // The dot's value, or -1 while there is none.
+    double ModValue() const { return has_value_ ? value_ : -1.0; }
+
+    void draw(VSTGUI::CDrawContext* context) override;
+
+  private:
+    bool shown_ = false, has_value_ = false;
+    double low_ = 0.0, high_ = 0.0, value_ = 0.0;
+};
+
+// A rounded outline that groups what belongs to one source on the modulation
+// page. It takes no mouse events.
+class Panel : public VSTGUI::CView {
+  public:
+    explicit Panel(const VSTGUI::CRect& size);
+    void draw(VSTGUI::CDrawContext* context) override;
 };
 
 // Six labelled buttons, one of them lit: the synthesis model.

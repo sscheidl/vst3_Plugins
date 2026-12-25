@@ -1,5 +1,51 @@
 # Changes
 
+## 0.4.0 (2026-12-25, not released)
+
+Modulation, as agreed in the draft brief of 2026-11-16 and ordered on
+2026-12-25. Built and tested automatically; not reviewed yet
+([review brief](docs/CODEX_PRUEFAUFTRAG_0.4.0.md)), not in a DAW yet, and
+nobody has looked at the new window parts.
+
+* **Five knobs can be modulated:** Tune, Structure, Brightness, Damping and
+  Position. Each has a small ring at its lower right: a click opens the list
+  of sources, dragging or the mouse wheel sets the depth from −100 to
+  +100 %, Ctrl+click sets it to 0. A thin arc around the knob shows the
+  range the source sweeps, a dot the value it sounds at.
+* **Sources**, common to all voices, on a second page (**MOD**, chosen
+  beside the title; **ENG** is the page as it was): two LFOs (four shapes,
+  0.05 to 20 Hz or synchronised to the song, retrigger, a modulation input
+  for the rate), an envelope (ADSR; its gate is "a key is held"), sample &
+  hold (rate, sync, smoothing), a mixer (two inputs, added or multiplied),
+  and velocity, mod wheel (CC 1) and aftertouch (channel pressure).
+* **Note-offs** are read again, but only for the envelope: the sound still
+  rings until it has decayed.
+* **Tune** moves by 12 semitones at 100 % and stays on semitones while the
+  lock is closed.
+* **Song time:** synchronised LFOs and S&H follow the host's tempo and,
+  while the song plays, its position.
+* **The lock** moved from the lower right of TUNE to its lower left. The
+  knobs are 54 instead of 60 units wide.
+* **Parameters:** 112 to 147 are new (34 settings, the mod wheel, the
+  aftertouch); 148 to 152 are read only, for the window. 100 to 111 are as
+  they were.
+* **State version 4:** the 34 settings are saved with the project. States of
+  versions 1 to 3 load as before, without modulation. The window state is
+  version 3 and remembers the page.
+
+Component versions: engine 0.2.1 (unchanged), modulation 0.1.0 (new),
+adapter 0.2.2 (room for more kinds of controls; nothing else), shell 0.4.0.
+
+Not changed: the sound while no knob listens to a source (sample for
+sample that of 0.3.1, tested), the existing parameters and their IDs, the
+MIDI controllers 20 to 74, latency, the number of voices.
+
+Decided by the builder where the draft left it open, to be confirmed in the
+DAW test: Tune ±12 semitones; LFO shapes Sine, Triangle, Square, Saw; the
+note values of SYNC; the envelope restarts with every strike; 120 BPM while
+the host names no tempo; lists and switches not automatable; Excitation,
+Filter and Volume not modulated.
+
 ## 0.3.1 (2026-11-16)
 
 After Codex's review of 0.3.0 ([review](docs/CODEX_REVIEW_0.3.0.md),

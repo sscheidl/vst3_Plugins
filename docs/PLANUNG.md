@@ -76,7 +76,14 @@ Reglerringe; Codex gab es nicht frei (drei Befunde zur Ruhe-Meldung, einer
 zur Stimmenreihenfolge). 0.3.1 nimmt die Ruhe-Meldung wieder heraus (kein
 Plugin-Nap), bringt Oktavtasten an der Bildschirm-Klaviatur und die
 Reglerfarben von Mendelejew; gebaut und automatisch geprüft, noch nicht in
-einer DAW; Codex hat 0.3.1 ohne neue Befunde freigegeben. Was sich wann geändert hat, steht im
+einer DAW; Codex hat 0.3.1 ohne neue Befunde freigegeben. 0.4.0 bringt die
+Modulation (Auftrag vom 2026-12-25 nach dem Entwurf vom 2026-11-16): fünf
+modulierbare Regler mit je einem kleinen Ring als Eingang, eine zweite Seite
+MOD mit zwei LFOs, Hüllkurve, Sample & Hold und Mixer, dazu Velocity,
+Modulationsrad und Aftertouch als Quellen; die Modulation ist ein eigenes
+Bauteil (`modulation/`), das Mendelejew 0.3.0 übernehmen soll. Gebaut und
+automatisch geprüft, noch nicht von Codex geprüft, noch nicht in einer DAW,
+die neuen Fensterteile hat noch niemand gesehen. Was sich wann geändert hat, steht im
 [Änderungsprotokoll](../instruments/torus-classic/CHANGELOG.md). Einzelheiten und Messwerte stehen im
 [Build-Bericht](../instruments/torus-classic/docs/BUILD_REPORT_0.1.0.md), die
 offene Abnahme in der

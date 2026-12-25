@@ -17,7 +17,8 @@
 namespace torus_classic {
 
 // Audio side of the plug-in (layer 4): MIDI notes and parameter changes in,
-// dry stereo audio out; the screen keyboard's notes also out as MIDI. Owns one engine and one streaming adapter.
+// dry stereo audio out; the screen keyboard's notes also out as MIDI. Owns
+// one engine, the bridge with the modulation in it, and one streaming adapter.
 //
 // Threads. The engine and the adapter are touched by process() and, while the
 // host is not processing, by setupProcessing() and setActive(). Everything
@@ -71,6 +72,18 @@ class Processor : public Steinberg::Vst::AudioEffect {
     // For tests.
     const StreamAdapter& Adapter() const { return adapter_; }
     const DryEngine& Engine() const { return engine_; }
+    const EngineBridge& Bridge() const { return bridge_; }
+    bool GateHeld() const { return gate_sent_; }
+
+    // The host's song position may differ this much, in quarter notes, from
+    // where the modulation believes the song to be before it is told again.
+    // Small enough not to be heard, large enough that a steady song never
+    // triggers it.
+    static constexpr double kSongResyncBeats = 0.01;
+    // How often the window hears what a modulated knob sounds like, and by
+    // how much the value has to have moved.
+    static constexpr double kMeterSeconds = 0.03;
+    static constexpr float kMeterStep = 0.002f;
 
   private:
     using Clock = std::chrono::steady_clock;
@@ -95,6 +108,13 @@ class Processor : public Steinberg::Vst::AudioEffect {
     // Whether the given strike of a key, and every one before, has been let go.
     bool Released(std::size_t key, std::uint32_t strike) const;
     void ReadEvents(Steinberg::Vst::IEventList& events, Steinberg::int32 num_samples);
+    // Tempo and song position for the modulation, at the start of the block.
+    void ReadTransport(const Steinberg::Vst::ProcessContext* context,
+                       Steinberg::int32 num_samples);
+    // Tells the modulation whether any key is held, if that changed.
+    void UpdateGate(Steinberg::int32 offset);
+    // The values of the modulated knobs to the window, now and then.
+    void WriteMeters(Steinberg::Vst::ProcessData& data);
     void Render(Steinberg::Vst::ProcessData& data);
 
     DryEngine engine_;
@@ -102,7 +122,7 @@ class Processor : public Steinberg::Vst::AudioEffect {
     StreamAdapter adapter_{bridge_};
     std::atomic<Steinberg::uint32> latency_{0};
 
-    // The normalized values of the parameters 100..111 and the hand-over of
+    // The normalized values of the parameters 100..147 and the hand-over of
     // loaded states, see parameter_state.h.
     ParameterState state_;
 
@@ -122,6 +142,22 @@ class Processor : public Steinberg::Vst::AudioEffect {
     std::array<std::uint32_t, 128> sent_strike_{};
     std::bitset<128> release_due_;
     bool release_held_keys_ = false;
+
+    // For the modulation's envelope: the keys that are down. MIDI keys by
+    // channel and pitch; screen keys by pitch, with the strike that pressed
+    // them (see Released()). Owned by the audio thread.
+    std::bitset<16 * 128> midi_held_;
+    std::bitset<128> screen_held_;
+    std::array<std::uint32_t, 128> screen_strike_{};
+    bool gate_sent_ = false;
+    // What the modulation was told about the song last, and where it now
+    // believes the song to be.
+    double tempo_sent_ = kModDefaultTempo;
+    bool playing_sent_ = false;
+    double song_clock_ = 0.0;
+    // What the window was told last, and the samples until it is told again.
+    std::array<float, kMeterCount> meter_sent_{};
+    Steinberg::int64 meter_wait_ = 0;
 
     // process() renders through these in pieces, then converts to the host's
     // sample format.

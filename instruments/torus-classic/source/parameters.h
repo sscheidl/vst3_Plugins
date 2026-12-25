@@ -2,6 +2,7 @@
 // the processor, the controller, the editor and the tests; free of VST3 types.
 #pragma once
 
+#include "modulation.h"
 #include "output_stage.h"
 
 #include <array>
@@ -24,22 +25,82 @@ enum ParamId : std::uint32_t {
     kParamFilter = 109,    // since 0.2.0: low-pass over the whole output
     kParamTuneFree = 110,  // since 0.2.0: off = Tune in semitones
     kParamPolyphony = 111, // since 0.3.0: 4, 8 or 16 voices; set in the window, not automated
+    // Since 0.4.0: the modulation. 112..135 are its settings in the order of
+    // ModSetting (modulation.h); 136..145 the inputs of the five knobs that
+    // can be modulated, in the order of ModTarget, source then depth.
+    kParamModFirst = 112,
+    kParamModWheel = 146,   // fed by MIDI controller 1; not saved
+    kParamAftertouch = 147, // fed by channel pressure; not saved
+    // 148..152, read only: what a modulated knob currently sounds like, for
+    // the window. Written by the processor; see kMeterCount below.
+    kParamMeterFirst = 148,
 };
 constexpr std::uint32_t kFirstParam = kParamTune;
-constexpr int kParamCount = 12;
+// The parameters the processor takes: everything but the meters.
+constexpr int kParamCount = 48;
 
-// The parameters a project stores, as indices (ID minus kFirstParam), in the
-// order of the state file. The pitch wheel is not among them.
-constexpr int kSavedParamCount = 11;
-constexpr std::array<int, kSavedParamCount> kSavedIndex = {0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11};
-// Where the parameters added since 0.2.0 sit in that order.
-constexpr int kSavedFilter = 8;
-constexpr int kSavedTuneFree = 9;
-constexpr int kSavedPolyphony = 10;
+// The knobs the modulation can move, in the order of their inputs.
+enum ModTarget : int {
+    kModTargetTune,
+    kModTargetStructure,
+    kModTargetBrightness,
+    kModTargetDamping,
+    kModTargetPosition,
+    kModTargetCount,
+};
+constexpr ParamId kModTargetParam[kModTargetCount] = {kParamTune, kParamStructure, kParamBrightness,
+                                                      kParamDamping, kParamPosition};
+constexpr const char* kModTargetNames[kModTargetCount] = {"Tune", "Structure", "Brightness",
+                                                          "Damping", "Position"};
+// The modulation's parameters: its fixed settings and the targets' inputs.
+constexpr int kModParamCount = kModFixedSettings + 2 * kModTargetCount;
+constexpr int kMeterCount = kModTargetCount;
+// All the controller declares.
+constexpr int kControllerParamCount = kParamCount + kMeterCount;
+// Tune at a depth of 100 %: this many semitones up and down.
+constexpr double kModTuneRange = 12.0;
 
 constexpr int Index(ParamId id) {
     return static_cast<int>(id) - static_cast<int>(kFirstParam);
 }
+
+// The parameter of a modulation setting, and the setting of a parameter.
+constexpr ParamId ModParam(unsigned setting) {
+    return static_cast<ParamId>(kParamModFirst + setting);
+}
+constexpr bool IsModParam(std::uint32_t id) {
+    return id >= kParamModFirst && id < kParamModFirst + kModParamCount;
+}
+constexpr unsigned ModSettingOf(std::uint32_t id) {
+    return id - kParamModFirst;
+}
+constexpr ParamId ModSourceParam(int target) {
+    return ModParam(ModTargetSource(target));
+}
+constexpr ParamId ModDepthParam(int target) {
+    return ModParam(ModTargetDepth(target));
+}
+constexpr ParamId MeterParam(int target) {
+    return static_cast<ParamId>(kParamMeterFirst + static_cast<std::uint32_t>(target));
+}
+
+// The parameters a project stores, as indices (ID minus kFirstParam), in the
+// order of the state file: all but the pitch wheel, the mod wheel and the
+// aftertouch.
+constexpr int kSavedParamCount = 45;
+constexpr std::array<int, kSavedParamCount> kSavedIndex = [] {
+    std::array<int, kSavedParamCount> index{};
+    int count = 0;
+    for(int i = 0; i < kParamCount; ++i)
+        if(i != Index(kParamPitchBend) && i != Index(kParamModWheel) && i != Index(kParamAftertouch))
+            index[static_cast<std::size_t>(count++)] = i;
+    return index;
+}();
+// Where the parameters added since 0.2.0 sit in that order.
+constexpr int kSavedFilter = 8;
+constexpr int kSavedTuneFree = 9;
+constexpr int kSavedPolyphony = 10;
+constexpr int kSavedModFirst = 11; // the modulation's, kModParamCount of them
 
 // MIDI controllers the host routes to the parameters, on every channel: the
 // numbers of the Daisy firmware, plus 74 (the usual "brightness" controller)
@@ -89,10 +150,22 @@ constexpr double kDefaultFilter = 1.0;    // open: the filter does nothing
 constexpr double kDefaultTuneFree = 0.0;  // Tune moves in semitones
 constexpr double kDefaultPolyphony = 0.0; // four voices, as up to 0.2.x
 
-constexpr double kDefaults[kParamCount] = {
-    kDefaultTune,       kDefaultStructure, kDefaultBrightness, kDefaultDamping,
-    kDefaultPosition,   kDefaultExcitation, kDefaultModel,     kDefaultVolume,
-    kDefaultPitchBend,  kDefaultFilter,     kDefaultTuneFree,  kDefaultPolyphony};
+constexpr double kDefaultModWheel = 0.0;
+constexpr double kDefaultAftertouch = 0.0;
+
+// By index; the modulation's settings bring their own (modulation.h).
+constexpr std::array<double, kParamCount> kDefaults = [] {
+    std::array<double, kParamCount> defaults{
+        kDefaultTune,      kDefaultStructure,  kDefaultBrightness, kDefaultDamping,
+        kDefaultPosition,  kDefaultExcitation, kDefaultModel,      kDefaultVolume,
+        kDefaultPitchBend, kDefaultFilter,     kDefaultTuneFree,   kDefaultPolyphony};
+    for(int setting = 0; setting < kModParamCount; ++setting)
+        defaults[static_cast<std::size_t>(Index(ModParam(static_cast<unsigned>(setting))))] =
+            ModSettingDefault(static_cast<unsigned>(setting));
+    defaults[static_cast<std::size_t>(Index(kParamModWheel))] = kDefaultModWheel;
+    defaults[static_cast<std::size_t>(Index(kParamAftertouch))] = kDefaultAftertouch;
+    return defaults;
+}();
 
 inline double Clamp01(double value) {
     return value >= 0.0 ? (value <= 1.0 ? value : 1.0) : 0.0; // NaN becomes 0
@@ -207,19 +280,23 @@ inline double PitchBendNormalized(double semitones) {
 }
 
 // Layout of the saved state.
-//   Version 3 (since 0.3.0): the normalized values of the parameters
-//     100..107, 109, 110 and 111 as doubles, in that order.
-//   Version 2 (0.2.x): without 111; such a state has four voices.
+//   Version 4 (since 0.4.0): the normalized values of the parameters
+//     100..107, 109, 110, 111 and 112..145 as doubles, in that order.
+//   Version 3 (0.3.x): without the modulation (112..145); such a state has
+//     no input with a source, every depth at none: it sounds as it did.
+//   Version 2 (0.2.x): also without 111; such a state has four voices.
 //   Version 1 (0.1.x): the parameters 100..107 only. Damping had Rings'
 //     sense then (1 sustained) and Tune was always free; a version 1 state
 //     is converted when read, so an old project sounds as it did.
-constexpr std::int32_t kStateVersion = 3;
+constexpr std::int32_t kStateVersion = 4;
 constexpr std::int32_t kOldestStateVersion = 1;
 constexpr int kStateV1Values = 8;
 constexpr int kStateV2Values = 10;
+constexpr int kStateV3Values = 11;
 // Layout of the controller's own state: version, the editor zoom as a double,
-// the keyboard as one byte (1 for shown).
-constexpr std::int32_t kControllerStateVersion = 2; // 2: with the keyboard's transposition
+// the keyboard as one byte (1 for shown), its transposition as an int32, the
+// page that shows as one byte (0 for the engine, 1 for the modulation).
+constexpr std::int32_t kControllerStateVersion = 3; // 2: transposition; 3: page
 
 // The message that carries a key of the screen keyboard from the controller
 // to the processor. Velocity 1..127 is a strike, 0 the release of the key.

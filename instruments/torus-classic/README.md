@@ -1,9 +1,11 @@
 # Kekulé
 
-VST3 instrument, version 0.3.1, Windows x64. The Rings/Torus keyboard engine
+VST3 instrument, version 0.4.0, Windows x64. The Rings/Torus keyboard engine
 of the Daisy Seed3 firmware *Physical Modeling*, without its reverb, inside a
 native plug-in: six synthesis models, 4, 8 or 16 voices, dry stereo output,
-with a low-pass and a limiter at the end.
+with a low-pass and a limiter at the end. Since 0.4.0 five of its knobs can
+be modulated: by two LFOs, an envelope, sample & hold, a mixer, the velocity,
+the mod wheel and the aftertouch.
 
 ![The plug-in window](docs/editor.png)
 
@@ -50,12 +52,18 @@ validator.
   It adds octave keys to the screen keyboard and takes the knob colours from
   Mendelejew. Codex released it, with no new findings
   ([review](docs/CODEX_REVIEW_0.3.1.md)); not in a DAW yet.
+* 0.4.0 adds the [modulation](#modulation). Built and tested automatically;
+  not reviewed yet ([review brief](docs/CODEX_PRUEFAUFTRAG_0.4.0.md)) and
+  not in a DAW yet. Nobody has looked at its new window parts: the
+  automatic tests check what the controls do, not how they look.
 * The [build report](docs/BUILD_REPORT_0.1.0.md) describes 0.1.0: what was
   verified then and what was not.
 
 The picture above shows 0.1.0. Since then the window has gained an eighth
 knob (FILTER), the choice of voices beside the title, a small lock beside
-TUNE, rings in three colours, and octave keys beside the screen keyboard.
+TUNE, rings in three colours, octave keys beside the screen keyboard, and
+with 0.4.0 the choice between ENG and MOD, a small ring at the lower right
+of five knobs and a second page with the modulation's sources.
 
 ## Sound
 
@@ -196,13 +204,102 @@ The ceiling is a constant (`OutputStage::kCeiling`). 100 % Volume is the
 firmware's level; there is no gain above it. The two stages take any input:
 a sample that is not a number or infinite counts as silence, so nothing but
 finite samples leaves the plug-in.
+
+## Modulation
+
+Since 0.4.0. Five knobs can be moved by a source: **Tune, Structure,
+Brightness, Damping, Position**. Excitation, Filter, Volume and the model
+cannot.
+
+**The ring.** At the lower right of each of the five knobs sits a small
+ring. It is the knob's modulation input and works like the attenuverter of a
+module's CV input:
+
+| Action on the ring | Effect |
+| --- | --- |
+| Click (or right click) | Opens the list of sources; "No source" switches the input off |
+| Drag up or down, mouse wheel | The depth, from −100 % to +100 % in steps of 1 %; a negative depth turns the source upside down |
+| Ctrl+click | Depth 0 |
+| Rest the mouse on it | Says what it does, for example "Brightness ← LFO 1, +40 %" |
+
+The ring is dim without a source and lit with one; the arc from its top
+shows the depth, to the right for positive, to the left for negative. A knob
+is only moved while its ring has a source *and* a depth: then a thin amber
+arc around the knob marks the range the source sweeps, and a white dot on it
+the value the knob sounds at right now. The knob itself stays where it was
+put: it is the centre (or, for a source that only pushes one way, the
+start) of the movement. Every modulation input in the window is this same
+ring, also the three on the MOD page.
+
+**The sources** are common to all voices: one LFO moves every sounding note
+alike. They are set on the second page, **MOD**, chosen beside the title
+(**ENG** is the instrument's own page).
+
+| Source | Range | Controls |
+| --- | --- | --- |
+| LFO 1, LFO 2 | −1 to +1 | **Shape**: Sine, Triangle, Square, Saw. **Rate**: 0.05 to 20 Hz. **SYNC**: the rate becomes a note value, 8 bars to 1/32, dotted and triplets included. **RETRIG**: every note starts the wave anew. A ring beside Rate: the rate's own modulation input, three octaves up or down at 100 % |
+| ENV | 0 to 1 | **Attack, Decay, Release**: 1 ms to 10 s. **Sustain**: 0 to 100 %. See below |
+| S&H | −1 to +1 | A new random value at every step. **Rate** and **SYNC** as for an LFO. **Smooth**: 0 % jumps, 100 % glides for about one step |
+| MIX | −1 to +1 | Two inputs **A** and **B**, each a ring with source and depth, added (**A + B**) or multiplied (**A × B**). Multiplied, one input scales the other: an LFO whose depth follows the wheel. The mixer cannot listen to itself |
+| Velocity | 0 to 1 | The velocity of the note struck last |
+| Wheel | 0 to 1 | The mod wheel, CC 1 |
+| Aftertouch | 0 to 1 | Channel pressure |
+
+**The envelope** is one for the whole instrument. Its gate is "a key is
+held": MIDI keys from note-on to note-off, screen keys while the mouse holds
+them. Every strike starts the attack again, from the level the envelope is
+at, without a step. When the last key is let go, the release begins. The
+sound itself still knows no note-off; only the envelope listens to the
+keys. A key struck twice needs one release; a key the host never releases
+holds the gate until the plug-in is switched off or a state is loaded.
+
+**The depth** is in the knob's own travel: at 100 % a source at +1 moves
+Structure, Brightness, Damping or Position by the knob's whole range, and
+the sum stops at the ends. Damping counts in the knob's sense: a positive
+amount damps more. **Tune** moves by 12 semitones at 100 %. With the lock
+closed the sum of knob and modulation is rounded to a semitone, so a
+stepping source (S&H, a square LFO) plays notes; with the lock open it
+glides. Sounding notes follow, as they follow the knob. LFOs, S&H and the
+mixer swing both ways around the knob's value; envelope, velocity, wheel and
+aftertouch push one way, the way of the depth's sign.
+
+**With the song.** A synchronised LFO or S&H takes its speed from the
+host's tempo (120 BPM while the host names none). While the song plays, it
+also takes its place from the song position: bar 5 sounds the same every
+time it is played, a loop repeats exactly, and the S&H brings the same
+values for the same passage. That holds unless RETRIG is on or the rate's
+own ring is in use; then the LFO runs free at the tempo's speed, as it does
+while the song stands still. After a jump in the song the modulation follows
+at the next block.
+
+**What it is not.** No modulation per voice, no polyphonic aftertouch, no
+MPE. One source per input (the mixer makes two of one). The sources run
+once per 12-sample step, 4000 times a second, and the engine's 5 ms
+smoothing rounds their steps off, so a square LFO or an unsmoothed S&H
+moves a knob within about 5 ms, not instantly. The fastest LFO is 20 Hz:
+this is modulation, not FM.
+
+**For the host** every setting is a parameter (IDs 112 to 147, listed in
+`source/parameters.h`). Rates, times, depths, Sustain, Smooth, the wheel
+and the aftertouch can be automated; the choices (source, shape, SYNC,
+RETRIG, the mixer's mode) are made in the window, like the number of voices.
+Five further parameters (148 to 152, "… Modulated") are read only: through
+them the processor tells the window what a modulated knob sounds like, at
+most every 30 ms. A host may list them; they do nothing when written to.
+
+**While no knob listens**, that is with every depth at 0 or no source
+chosen, the plug-in computes the same samples as 0.3.1, whatever the sources
+on the MOD page are set to. A project saved with 0.3.1 or before has no
+modulation and sounds as it did.
+
 ## MIDI
 
 | MIDI | Effect |
 | --- | --- |
 | Note-on, any channel | Strikes a note; velocity 1 to 127 scales Excitation |
-| Note-off, note-on with velocity 0 | Nothing: no new strike, the tail rings on |
+| Note-off, note-on with velocity 0 | Nothing for the sound: no new strike, the tail rings on. Since 0.4.0 it lets go of the key for the [modulation's](#modulation) envelope |
 | Pitch wheel | ±2 semitones, added to Tune, smoothed |
+| Mod wheel (CC 1), channel pressure | Since 0.4.0: sources of the modulation, 0 to 1. Without a ring that listens they do nothing |
 | CC 20, 21, 22, 23, 24, 25 | Tune, Structure, Brightness, Damping, Position, Excitation |
 | CC 28 | Model: the value range in six equal parts |
 | CC 33 | Volume |
@@ -212,7 +309,7 @@ CC 20 to 33 are the firmware's controller numbers; its reverb controllers (26,
 27, 30, 31, 32) and its polyphony controller (29) are not assigned. The
 number of voices has no controller. Two things differ from the firmware: CC
 23 now damps more with higher values, and CC 20 moves Tune in semitones
-unless the lock is open. CC 74 is new. No MPE, no aftertouch.
+unless the lock is open. CC 74 is new. No MPE, no polyphonic aftertouch.
 
 VST3 hosts do not pass MIDI controllers through. The plug-in tells the host
 which controller belongs to which parameter; whether pitch wheel and CCs
@@ -249,16 +346,24 @@ host offers none in a block, the note-off comes in a later block.
 ### Window
 
 Resizable between 50 % and 200 %, aspect ratio kept, drawn as vectors; on top
-of that it follows the Windows display scale. Size, keyboard and its octave
-are saved with the project, apart from the sound. If a host refuses the larger window
+of that it follows the Windows display scale. Size, keyboard, its octave and
+the page (ENG or MOD) are saved with the project, apart from the sound. If a host refuses the larger window
 that KEYS needs, the keyboard stays hidden; if a host forces a smaller window,
 the content shrinks to fit.
 
-**The lock** at the lower right of the TUNE knob is a small padlock in a
+**Two pages**, chosen beside the title: **ENG** shows the model selector
+and the eight knobs, **MOD** the five sources of the [modulation](#modulation),
+each in its own box. Title, voices, KEYS and the keyboard are on both. The
+window has the same size on either page.
+
+**The lock** at the lower left of the TUNE knob is a small padlock in a
 circle, without text. Closed and grey: Tune moves in semitones. Open and
 amber: free tuning. A click opens or closes it; resting the mouse on it
 shows what it does. For hosts and screen readers the control is the
-parameter *Tune Free*.
+parameter *Tune Free*. (Up to 0.3.1 it sat at the lower right; that corner
+now belongs to the modulation ring, on every knob that has one.) The knobs
+are a little smaller than before, 54 instead of 60 units, to make room for
+the two.
 
 **The rings of the knobs** have three colours, by what a knob acts on:
 
@@ -327,6 +432,14 @@ Parameter automation is applied point by point, as steps that the engine's
 filter follows the same rule; its change lands at or just after the sample it
 was sent for, by at most the 0.25 ms step plus the latency.
 
+The modulation runs on the same steps: its sources advance once per step,
+and a key let go, a wheel moved or a setting changed counts from the first
+step that is not before its time. With the same events at the same sample
+positions, and the same song position, the output is the same for every
+block size, modulation included. The song's tempo and position are read
+once per block, at its start; a tempo that changes within a block is
+followed from the next one.
+
 ## No Plug-in Nap
 
 Kekulé does not tell the host when it is idle, on purpose. 0.3.0 tried: at
@@ -346,15 +459,17 @@ most of the computing time of 8 or 16 voices goes.
 
 ## State
 
-The project stores eleven values: the seven knobs of the sound, the model,
-the filter, the tuning lock and the number of voices (state version 3). The
-pitch wheel is not stored
-and returns to its centre on loading. Sounding notes are not stored either:
+The project stores 45 values: the seven knobs of the sound, the model,
+the filter, the tuning lock, the number of voices, and since 0.4.0 the 34
+settings of the modulation (state version 4). The pitch wheel, the mod wheel
+and the aftertouch are not stored
+and return to rest on loading. Sounding notes are not stored either:
 **loading a state silences the instrument** and restarts it with the loaded
 values, as does activating the plug-in. A damaged state (unknown version, cut
 short, values that are not numbers from 0 to 1) is refused whole and changes
 nothing.
 
+States of version 3, saved by 0.3.x, load as they are, without modulation.
 States of version 2, saved by 0.2.x, load as they are, with four voices.
 States of version 1, saved by 0.1.x, still load: Damping is mirrored, the
 filter is open, the lock is open exactly if the saved Tune was not a whole
@@ -362,7 +477,9 @@ semitone, and there are four voices. An old project sounds as it did, except
 for the limiter.
 
 Every instance has its own noise source, started from the same seed at every
-activation and every loaded state. A project therefore renders the same way
+activation and every loaded state. The modulation starts anew with it: LFO
+phases at 0, the envelope at rest, the same sequence of random values, no
+key held. A project therefore renders the same way
 every time; two instances given the same notes sound identical.
 
 ## Differences from the firmware
@@ -375,6 +492,8 @@ every time; two instances given the same notes sound identical.
 * Damping runs the other way round, and Tune moves in semitones unless the
   lock is open.
 * 8 or 16 voices, if chosen; the firmware has four.
+* The modulation, if used; the firmware has none. Unused, it changes no
+  sample.
 * With four voices, the firmware's Dry/Wet at exactly 0, the filter open and
   the level below the limiter's ceiling, the plug-in at 48 kHz delivers the
   firmware engine's output sample for sample, given the same events on the
@@ -420,8 +539,9 @@ ctest --preset windows-vs2026-x64-release -R torus-classic
 | Test | What it covers |
 | --- | --- |
 | `torus-classic.engine` | Dry engine against the pinned firmware engine; six models, notes, tails, voice stealing; 8 and 16 voices: order of the voices, changes while notes ring, idle banks, level; instance isolation; no allocation |
+| `torus-classic.modulation` | The sources by themselves: value mappings, rest, LFO shapes and rates, song time, rate modulation, envelope, sample & hold, mixer; no allocation |
 | `torus-classic.adapter` | Block sizes (with every number of voices), event timing, Tune events, filter passband and rejection, latency, long-run sample counts, queue limits, reset |
-| `torus-classic.plugin` | The VST3 processor against the firmware engine; block sizes in 32 and 64 bit with 4, 8 and 16 voices; sample rates; several instances; life cycle; states of versions 1 to 3; voices; controller, window state with the keyboard's octave; editor in a window |
+| `torus-classic.plugin` | The VST3 processor against the firmware engine; block sizes in 32 and 64 bit with 4, 8 and 16 voices; sample rates; several instances; life cycle; states of versions 1 to 4; voices; modulation: unused it changes no sample, used the block size does not matter, what reaches the engine, held keys, song time, the values for the window; controller, window state with the keyboard's octave and the page; editor in a window, with the rings and the pages |
 | `torus-classic.provenance` | Copied files match the recorded hashes; one version number everywhere |
 
 `bench_torus_classic` prints performance figures; it is built with the
@@ -443,19 +563,28 @@ about the engine, but is no guaranteed bound either. An instance that
 sounds nothing costs about 0.9 %: the first four voices always run, as the
 firmware's do. With 16 voices, three banks are put away about a second after
 short notes have died away.
+The modulation (0.4.0, same machine, `bench_torus_classic 20 mod`): its
+sources, all running and feeding five knobs, take about 0.15 µs per step,
+0.06 % of one core. The instrument with all five knobs modulated measured
+between 0.04 % less and 0.17 % more than without, which is within what two
+runs differ by. The table above is that of 0.3.1 and was not measured again.
+
 The figures hold for that machine and build; a DAW's CPU meter does not
 replace them, nor they it.
 
 ## Structure
 
 Four layers, one CMake target each; every layer knows only the one below
-through a small header.
+through a small header. The modulation stands beside the adapter: it knows
+neither the engine nor VST3, counts in control ticks and names its targets
+by number, so that another instrument can take it over.
 
 | Layer | Directory | Interface | Contents |
 | --- | --- | --- | --- |
 | 1 | [`core/`](core/) | Torus headers | Vendored Torus DSP and stmlib parts, patched for the desktop |
 | 2 | [`engine/`](engine/) | `dry_engine.h` | Dry instrument: notes, voices in banks of four, parameters, output stage |
 | 3 | [`adapter/`](adapter/) | `stream_adapter.h` | Sample rate, 12-sample steps, event time, latency; the output stage with low-pass and limiter |
+| 3 | [`modulation/`](modulation/) | `modulation.h` | The sources and their routing to targets; brought together with the engine in `source/engine_bridge.h` |
 | 4 | [`source/`](source/) | VST3 | Processor, controller, state, editor |
 
 Versions and origins of all parts: [`components.json`](components.json).

@@ -90,7 +90,8 @@ if(BUILD_VERSION AND NOT BUILD_VERSION STREQUAL product_version)
     fail("CMakeLists.txt says ${BUILD_VERSION}, components.json ${product_version}")
 endif()
 foreach(pair "engine/dry_engine.h;kEngineVersion;torus-classic.engine"
-             "adapter/stream_adapter.h;kAdapterVersion;torus-classic.adapter")
+             "adapter/stream_adapter.h;kAdapterVersion;torus-classic.adapter"
+             "modulation/modulation.h;kModulationVersion;torus-classic.modulation")
     list(GET pair 0 header)
     list(GET pair 1 constant)
     list(GET pair 2 component)
