@@ -55,7 +55,7 @@ using torus_classic_reference::FirmwareSynth;
 
 // In a plug-in the SDK's DLL entry point defines this handle and calls
 // InitModule(). The test links the plug-in's classes into an executable, so it
-// has to provide both itself (see TestEditorInWindow).
+// has to provide both itself (see main).
 void* moduleHandle = nullptr;
 bool InitModule();
 bool DeinitModule();
@@ -201,10 +201,13 @@ class PluginHost {
     // The host's song from now on: its tempo, whether it plays, and where it
     // stands (in quarter notes) at the current sample. A playing song moves
     // on with the samples.
-    void SetTransport(bool playing, double tempo, double quarter_notes) {
+    // `seek` is false where the position differs because the tempo moved
+    // within the last block: the sample count then runs on.
+    void SetTransport(bool playing, double tempo, double quarter_notes, bool seek = true) {
         // The sample count jumps with the position, not with the tempo.
-        song_samples_ += std::llround((quarter_notes - SongPosition()) * 60.0
-                                      / (tempo > 0.0 ? tempo : 120.0) * config_.rate);
+        if(seek)
+            song_samples_ += std::llround((quarter_notes - SongPosition()) * 60.0
+                                          / (tempo > 0.0 ? tempo : 120.0) * config_.rate);
         transport_ = true;
         playing_ = playing;
         tempo_ = tempo;
@@ -215,6 +218,10 @@ class PluginHost {
     void NoTransport() { transport_ = false; }
     // A host whose sample count always reads 0.
     void NoSampleCount() { sample_count_ = false; }
+    // A host that rounds the position down to a multiple of this.
+    void RoundPosition(double quarter_notes) { position_grid_ = quarter_notes; }
+    // A host that names another tempo than the song has.
+    void NameTempo(double tempo) { named_tempo_ = tempo; }
     double SongPosition() const {
         return playing_ ? song_start_
                               + static_cast<double>(position - song_start_sample_) * tempo_
@@ -264,11 +271,14 @@ class PluginHost {
             context_.projectTimeSamples = sample_count_ ? song_samples_ : 0;
             if(requirements_ & IProcessContextRequirements::kNeedTempo) {
                 context_.state |= ProcessContext::kTempoValid;
-                context_.tempo = tempo_;
+                context_.tempo = named_tempo_ > 0.0 ? named_tempo_ : tempo_;
             }
             if(requirements_ & IProcessContextRequirements::kNeedProjectTimeMusic) {
                 context_.state |= ProcessContext::kProjectTimeMusicValid;
-                context_.projectTimeMusic = SongPosition();
+                context_.projectTimeMusic =
+                    position_grid_ > 0.0
+                        ? std::floor(SongPosition() / position_grid_ + 1e-9) * position_grid_
+                        : SongPosition();
             }
             if(playing_ && (requirements_ & IProcessContextRequirements::kNeedTransportState))
                 context_.state |= ProcessContext::kPlaying;
@@ -346,6 +356,7 @@ class PluginHost {
     double tempo_ = 120.0, song_start_ = 0.0;
     std::int64_t song_start_sample_ = 0, song_samples_ = 0;
     bool sample_count_ = true;
+    double position_grid_ = 0.0, named_tempo_ = 0.0;
     uint32 requirements_ = 0;
 };
 
@@ -2286,7 +2297,8 @@ void TestModulationReview() {
         CHECK(held_after({NoteOffAs(0, 60, 11)})); // that was the one just ended
         CHECK(!held_after({NoteOff(0, 60)}));
         CHECK(held_after({NoteOn(0, 60, 100)}) && !held_after({NoteOffAs(0, 60, 7)}));
-        // More than there is room for: the rest counts by channel and pitch.
+        // More than there is room for: the rest of one pitch counts as the
+        // last one struck.
         const int room = static_cast<int>(Processor::kNumberedNotes);
         HostScore many;
         for(int id = 0; id < room + 4; ++id)
@@ -2296,7 +2308,9 @@ void TestModulationReview() {
         for(int id = 0; id < room; ++id)
             many.push_back(NoteOffAs(0, 60, id));
         CHECK(held_after(many));
-        CHECK(!held_after({NoteOffAs(0, 60, room)}));
+        CHECK(held_after({NoteOffAs(0, 60, room), NoteOffAs(0, 60, room + 1),
+                          NoteOffAs(0, 60, room + 2)}));
+        CHECK(!held_after({NoteOffAs(0, 60, room + 3)}));
         CHECK(host.allocations == 0);
     }
     // TC-R18: a note-off does not move the strikes of an unordered list.
@@ -2408,6 +2422,207 @@ void TestModulationReview() {
     }
     std::printf("modulation, review of 0.4.0: taps, numbered notes, unordered lists, note values, "
                 "small jumps, meters and the mixer's own inputs\n");
+}
+
+// The cases of Codex's review of 0.4.1 (TC-R25 to TC-R28).
+void TestModulationReview2() {
+    // TC-R25: a note held beyond the room for numbered notes stays in one
+    // place, so its one release ends it, whatever became free meanwhile.
+    {
+        const int room = static_cast<int>(Processor::kNumberedNotes);
+        const auto start = [room](PluginHost& host) {
+            HostScore many;
+            for(int id = 0; id < room; ++id)
+                many.push_back(NoteOnAs(0, 60, 100, id));
+            many.push_back(NoteOnAs(0, 67, 100, 900));
+            host.AddScore(many);
+            host.Run(48);
+        };
+        const auto held_after = [](PluginHost& host, HostScore events) {
+            for(Ev& ev : events)
+                ev.sample = host.position;
+            host.AddScore(events);
+            host.Run(48);
+            CHECK(host.processor->GateHeld() == host.processor->Bridge().Mod().Gate());
+            return host.processor->GateHeld();
+        };
+        HostScore rest;
+        for(int id = 1; id < room; ++id)
+            rest.push_back(NoteOffAs(0, 60, id));
+        // Struck again once there is room.
+        {
+            PluginHost host({48000.0, 2048, false, kRealtime});
+            start(host);
+            CHECK(held_after(host, {NoteOffAs(0, 60, 0), NoteOnAs(0, 67, 100, 900)}));
+            CHECK(held_after(host, rest));
+            CHECK(!held_after(host, {NoteOffAs(0, 67, 900)}));
+            CHECK(host.allocations == 0);
+        }
+        // Another number of the same pitch is another note, in the table now;
+        // each ends with its own release, in either order.
+        for(const bool first : {true, false}) {
+            PluginHost host({48000.0, 2048, false, kRealtime});
+            start(host);
+            CHECK(held_after(host, {NoteOffAs(0, 60, 0), NoteOnAs(0, 67, 100, 901)}));
+            CHECK(held_after(host, rest));
+            CHECK(held_after(host, {NoteOffAs(0, 67, first ? 900 : 901)}));
+            CHECK(!held_after(host, {NoteOffAs(0, 67, first ? 901 : 900)}));
+        }
+        // Two beyond the room on one pitch count as the last one: the gate
+        // does not stay open, whichever is let go last.
+        for(const bool first : {true, false}) {
+            PluginHost host({48000.0, 2048, false, kRealtime});
+            start(host);
+            CHECK(held_after(host, {NoteOnAs(0, 67, 100, 901)}));
+            CHECK(held_after(host, {NoteOffAs(0, 60, 0), NoteOnAs(0, 67, 100, 900)}));
+            CHECK(held_after(host, rest));
+            CHECK(held_after(host, {NoteOffAs(0, 67, first ? 900 : 901)}));
+            CHECK(!held_after(host, {NoteOffAs(0, 67, first ? 901 : 900)}));
+        }
+        // A key without a number is a note of its own beside it, and a
+        // release without a number ends both, one after the other.
+        {
+            PluginHost host({48000.0, 2048, false, kRealtime});
+            start(host);
+            CHECK(held_after(host, {NoteOn(0, 67, 100), NoteOffAs(0, 60, 0)}));
+            CHECK(held_after(host, rest));
+            CHECK(held_after(host, {NoteOffAs(0, 67, 900)}));
+            CHECK(!held_after(host, {NoteOff(0, 67)}));
+        }
+        {
+            PluginHost host({48000.0, 2048, false, kRealtime});
+            start(host);
+            CHECK(held_after(host, {NoteOn(0, 67, 100), NoteOffAs(0, 60, 0)}));
+            CHECK(held_after(host, rest));
+            CHECK(held_after(host, {NoteOff(0, 67)}));
+            CHECK(!held_after(host, {NoteOff(0, 67)}));
+        }
+        // A restart knows of none.
+        {
+            PluginHost host({48000.0, 2048, false, kRealtime});
+            start(host);
+            CHECK(host.processor->setActive(false) == kResultOk
+                  && host.processor->setActive(true) == kResultOk);
+            CHECK(!held_after(host, {}));
+            CHECK(held_after(host, {NoteOnAs(0, 67, 100, 900)}));
+            CHECK(!held_after(host, {NoteOffAs(0, 67, 900)}));
+        }
+    }
+    // TC-R26: a loop of exactly one block begins anew with every block; also
+    // with a call without samples in between.
+    for(const bool flush : {false, true}) {
+        PluginHost host({48000.0, 2048, false, kRealtime});
+        const Modulation& mod = host.processor->Bridge().Mod();
+        host.AddScore({Param(0, ModParam(kModSampleHoldSync), 1.0),
+                       Param(0, ModParam(kModSampleHoldRate), 0.0),
+                       Param(0, ModParam(kModSampleHoldSmooth), 0.0)});
+        host.Run(48);
+        const double start = 2966.0 / 24000.0; // 34 samples before a 1/32
+        double end = 0.0;
+        float value = 0.0f;
+        for(int pass = 0; pass < 200; ++pass) {
+            host.SetTransport(true, 120.0, start);
+            host.Process(24);
+            if(flush) {
+                host.SetTransport(true, 120.0, start);
+                host.Process(0);
+            }
+            if(pass == 0) {
+                end = mod.SongPosition();
+                value = mod.Value(ModSource::SampleHold);
+            }
+            CHECK(mod.SongPosition() == end && mod.Value(ModSource::SampleHold) == value);
+        }
+        CHECK(std::fabs(end - start - 24.0 / 24000.0) < 1e-6);
+        CHECK(host.allocations == 0);
+    }
+    // TC-R27: a position the host rounds, to 1/96 or to the MIDI clock's
+    // 1/24, does not disturb a song whose sample count runs on: the same
+    // samples at every block size, and the same as from an exact host.
+    {
+        const HostScore score = ModulatedPerformance(48000.0, 96000, 21);
+        const auto render = [&score](double grid, int block) {
+            PluginHost host({48000.0, 2048, false, kRealtime}, score);
+            host.RoundPosition(grid);
+            host.SetTransport(true, 126.5, 3.0);
+            host.Run(96000, block);
+            CHECK(std::fabs(host.processor->Bridge().Mod().SongPosition() - host.SongPosition())
+                  < 1e-3);
+            return host.Stereo();
+        };
+        const std::vector<float> exact = render(0.0, 64);
+        for(const double grid : {1.0 / 96.0, 1.0 / 24.0})
+            for(const int block : {12, 64, 333, 2048})
+                CHECK(render(grid, block) == exact);
+    }
+    // The other side of it: what is no rounding is still followed.
+    {
+        // A tempo that moved within a block: at once.
+        PluginHost host({48000.0, 2048, false, kRealtime});
+        const Modulation& mod = host.processor->Bridge().Mod();
+        host.SetTransport(true, 120.0, 4.0);
+        host.Run(4800, 480);
+        host.SetTransport(true, 140.0, host.SongPosition() + 0.004, false);
+        host.Run(480, 480);
+        CHECK(std::fabs(mod.SongPosition() - host.SongPosition()) < 1e-5);
+        // A song a little faster than the tempo the host names: within a few
+        // milliseconds, for as long as it plays.
+        for(const double song : {120.2, 119.8}) {
+            for(const int block : {64, 480}) {
+                PluginHost drifting({48000.0, 2048, false, kRealtime});
+                drifting.NameTempo(120.0);
+                drifting.SetTransport(true, song, 4.0);
+                double furthest = 0.0;
+                for(int second = 0; second < 20; ++second) {
+                    drifting.Run(48000, block);
+                    furthest = std::max(furthest,
+                                        std::fabs(drifting.processor->Bridge().Mod().SongPosition()
+                                                  - drifting.SongPosition()));
+                }
+                CHECK(furthest > 0.001 && furthest < 0.01); // 0.067 without
+            }
+        }
+        // A jump the sample count does not show, larger than any rounding.
+        PluginHost jumping({48000.0, 2048, false, kRealtime});
+        jumping.SetTransport(true, 120.0, 4.0);
+        jumping.Run(4800, 480);
+        jumping.SetTransport(true, 120.0, jumping.SongPosition() + 0.06, false);
+        jumping.Run(480, 480);
+        CHECK(std::fabs(jumping.processor->Bridge().Mod().SongPosition() - jumping.SongPosition())
+              < 1e-5);
+    }
+    // TC-R28: a drag of a ring ends once, also if the host's answer to the
+    // end, or to the beginning, leads back to the ring.
+    for(const char during : {'e', 'b', 'p'}) {
+        std::string told;
+        ModRing* view = nullptr;
+        bool answered = false; // the host answers once
+        const auto tell = [&told, &view, &answered, during](char kind) {
+            told += kind;
+            if(kind == during && !answered) {
+                answered = true;
+                view->LetGo();
+            }
+        };
+        ModRing::Callbacks callbacks;
+        callbacks.begin = [tell] { tell('b'); };
+        callbacks.change = [tell](double) { tell('p'); };
+        callbacks.end = [tell] { tell('e'); };
+        const auto ring = VSTGUI::makeOwned<ModRing>(VSTGUI::CRect(0, 0, 14, 14), "Test", true,
+                                                     std::move(callbacks));
+        view = ring;
+        VSTGUI::MouseDownEvent down(VSTGUI::CPoint(5, 100), VSTGUI::MouseButton::Left);
+        ring->onMouseDownEvent(down);
+        VSTGUI::MouseMoveEvent move(VSTGUI::CPoint(5, 50), VSTGUI::MouseButton::Left);
+        ring->onMouseMoveEvent(move);
+        VSTGUI::MouseMoveEvent further(VSTGUI::CPoint(5, 40), VSTGUI::MouseButton::Left);
+        ring->onMouseMoveEvent(further);
+        VSTGUI::MouseCancelEvent cancel;
+        ring->onMouseCancelEvent(cancel);
+        CHECK(told == (during == 'e' ? "bppe" : during == 'b' ? "be" : "bpe"));
+    }
+    std::printf("modulation, review of 0.4.1: notes beyond the table, loops of one block, rounded "
+                "positions, drift, a ring let go from within the host's answer\n");
 }
 
 // --- The controller -----------------------------------------------------------
@@ -3210,8 +3425,6 @@ int ChildWindows(HWND parent) {
 
 void TestEditorInWindow() {
     using VSTGUI::CRect;
-    moduleHandle = GetModuleHandleW(nullptr);
-    CHECK(InitModule()); // what a plug-in's DLL entry does: sets up VSTGUI
     const auto make_parent = [] {
         HWND window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 2400, 1400, nullptr,
                                       nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -3672,7 +3885,6 @@ void TestEditorInWindow() {
     controller->terminate();
     DestroyWindow(parent);
     DestroyWindow(second_parent);
-    DeinitModule();
     std::printf("editor in a window: shows automation, asks before resizing, refusals change "
                 "nothing, two views, reopening, scale before and after opening, dropped "
                 "windows forgotten\n");
@@ -3682,6 +3894,8 @@ void TestEditorInWindow() {
 
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0); // progress survives a crash
+    moduleHandle = GetModuleHandleW(nullptr);
+    CHECK(InitModule()); // what a plug-in's DLL entry does: sets up VSTGUI
     TestAgainstFirmware();
     TestBlockSizes();
     TestNoteHandling();
@@ -3698,11 +3912,13 @@ int main() {
     TestModulationTargets();
     TestModulationPerformance();
     TestModulationReview();
+    TestModulationReview2();
     TestController();
     TestTuneRounding();
     TestViewLayout();
     TestEditorResize();
     TestEditorInWindow();
+    DeinitModule();
     std::printf("PASS\n");
     return 0;
 }

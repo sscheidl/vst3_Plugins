@@ -14,7 +14,8 @@
     do { \
         if(!(condition)) { \
             std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition); \
-            std::exit(1); \
+            std::fflush(stdout); \
+            std::_Exit(1); /* no clean-up in the middle of a test */ \
         } \
     } while(false)
 

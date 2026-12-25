@@ -1,11 +1,66 @@
 # Changes
 
+## 0.4.2 (2026-12-25, not released)
+
+The four findings of Codex's check of 0.4.1
+([review](docs/CODEX_REVIEW_0.4.1.md),
+[what was done](docs/CODEX_REVIEW_0.4.1_UMSETZUNG.md)). Built and tested
+automatically; not reviewed yet
+([review brief](docs/CODEX_PRUEFAUFTRAG_0.4.2.md)), not in a DAW yet.
+
+* **More than 256 held notes** (TC-R25): one of them struck again could
+  leave the envelope's key "held" after every release. Such a note is now
+  kept in one place until it is let go.
+* **A loop of exactly one host block** (TC-R26) starts anew with every pass.
+* **Hosts that round the song position** (TC-R27): while the host's sample
+  count runs on and the tempo stays, a small difference no longer sets the
+  synchronised sources back in every block. The result is that of an exact
+  host, at every block size. A lasting drift is still made good.
+* **The end of a drag on a modulation ring** (TC-R28) is told to the host
+  once, also if its answer changes the page meanwhile.
+
+Parameters and the state format are unchanged. Only the shell changed;
+modulation 0.1.1, engine, core and adapter are as in 0.4.1.
+
+## 0.4.1 (2026-12-25, not released)
+
+The ten findings of Codex's review of 0.4.0
+([review](docs/CODEX_REVIEW_0.4.0.md),
+[what was done](docs/CODEX_REVIEW_0.4.0_UMSETZUNG.md)). Built and tested
+automatically; Codex confirmed the ten fixes, found four more and did not
+release it ([review](docs/CODEX_REVIEW_0.4.1.md)); fixed in 0.4.2.
+
+* **SYNC works in every host** (TC-R15): the plug-in now asks the host for
+  tempo, song position and transport state. A host that delivers only what
+  is asked for left the synchronised sources running free at 120 BPM.
+* **Short taps** (TC-R16): a key struck and let go within one 12-sample step
+  gives the envelope one step of attack, from MIDI and from the screen, at
+  every block size.
+* **Two held notes of one pitch** (TC-R17): with the host's note numbers each
+  is held on its own; the first release no longer ends the envelope for both.
+* **Unordered event lists** (TC-R18): a note-off no longer delays a strike
+  that comes after it in the list but before it in time.
+* **RATE with SYNC** (TC-R19): the mouse wheel and the arrow keys move by one
+  note value; before, they did nothing. The note value that sounds is the
+  one displayed, also at the very edge between two.
+* **Small jumps of the song** (TC-R20) arrive: by the host's sample count
+  whatever their size from two samples on, otherwise from 1 ms on.
+* **S&H when the song stops** (TC-R21): the step that is under way goes on;
+  no jump to another value.
+* **Changing the page** (TC-R22), also by loading a project, ends what the
+  mouse still holds on the page that goes, and voids an open list.
+* **The white dot** (TC-R23) comes back after an input was off for a moment.
+* **MIX as an input of MIX** (TC-R24), which only a host's own parameter list
+  could set, is kept and shown as "no source".
+
+Parameters and the state format are unchanged. Component versions:
+modulation 0.1.1; engine, core and adapter unchanged.
+
 ## 0.4.0 (2026-12-25, not released)
 
 Modulation, as agreed in the draft brief of 2026-11-16 and ordered on
-2026-12-25. Built and tested automatically; not reviewed yet
-([review brief](docs/CODEX_PRUEFAUFTRAG_0.4.0.md)), not in a DAW yet, and
-nobody has looked at the new window parts.
+2026-12-25. Built and tested automatically; Codex reviewed it and did not release it
+([review](docs/CODEX_REVIEW_0.4.0.md)); fixed in 0.4.1.
 
 * **Five knobs can be modulated:** Tune, Structure, Brightness, Damping and
   Position. Each has a small ring at its lower right: a click opens the list

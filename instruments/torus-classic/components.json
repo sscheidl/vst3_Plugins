@@ -3,7 +3,7 @@
   "product": {
     "id": "torus-classic",
     "name": "Kekulé",
-    "version": "0.4.1",
+    "version": "0.4.2",
     "vendor": "TAUREON",
     "format": "VST3",
     "platform": "Windows x64",
@@ -54,7 +54,7 @@
       "id": "torus-classic.shell",
       "path": "source/",
       "layer": 4,
-      "version": "0.4.1",
+      "version": "0.4.2",
       "description": "VST3 processor, controller, state and editor",
       "depends_on": [
         "torus-classic.engine",

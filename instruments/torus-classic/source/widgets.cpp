@@ -368,9 +368,12 @@ void ModRing::SetDepth(double depth) {
 }
 
 void ModRing::EndDrag() {
-    if(dragging_ && callbacks_.end)
-        callbacks_.end();
+    // The drag is over before anyone hears of it: what the host does with the
+    // news may lead back here (LetGo), and must not end it a second time.
+    const bool was_dragging = dragging_;
     pressed_ = dragging_ = false;
+    if(was_dragging && callbacks_.end)
+        callbacks_.end();
 }
 
 void ModRing::LetGo() {
@@ -484,8 +487,11 @@ void ModRing::onMouseMoveEvent(MouseMoveEvent& event) {
            && std::fabs(event.mousePosition.x - press_point_.x) <= kClickSlack)
             return;
         dragging_ = true;
+        event.consumed = true;
         if(callbacks_.begin)
             callbacks_.begin();
+        if(!dragging_)
+            return; // let go meanwhile: the edit has ended, no value follows
     }
     Edit(press_depth_ + 2.0 * up / kDragPixels);
     event.consumed = true;

@@ -15,7 +15,7 @@ prove and records what was learned.
 | --- | --- | --- |
 | [Toy Piano Classic](instruments/toy-piano-classic/) | Instrument | 0.3.2: builds, validated, tested and code-reviewed; 0.1.0 loads in Studio One, not yet listened to |
 | [Mendelejew](instruments/elements/) | Instrument | 0.1.4: true 48 kHz Elements DSP; octave keyboard controls, Damping reversed as in Kekulé, snowflake Freeze and future-function navigation; high-note investigation without DSP changes; reviewed by Claude, Codex's check of the Damping change open. Earlier build played in the user's DAW |
-| [Kekulé](instruments/torus-classic/) | Instrument | 0.3.1: builds, validated and tested automatically; 4, 8 or 16 voices, octave keys, no Plug-in Nap; released by Codex, not tried in a DAW yet; 0.1.0 loads and plays in Studio One |
+| [Kekulé](instruments/torus-classic/) | Instrument | 0.4.2: modulation (two LFOs, envelope, sample & hold, mixer; five knobs with a modulation ring each), with the fixes for Codex's reviews of 0.4.0 and 0.4.1; builds, validated and tested automatically; 0.4.2 not reviewed yet, not tried in a DAW yet. 0.3.1 (4, 8 or 16 voices, octave keys, no Plug-in Nap) was released by Codex; 0.1.0 loads and plays in Studio One |
 
 ## Layout
 

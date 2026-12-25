@@ -1,6 +1,6 @@
 # Kekulé
 
-VST3 instrument, version 0.4.0, Windows x64. The Rings/Torus keyboard engine
+VST3 instrument, version 0.4.2, Windows x64. The Rings/Torus keyboard engine
 of the Daisy Seed3 firmware *Physical Modeling*, without its reverb, inside a
 native plug-in: six synthesis models, 4, 8 or 16 voices, dry stereo output,
 with a low-pass and a limiter at the end. Since 0.4.0 five of its knobs can
@@ -52,9 +52,15 @@ validator.
   It adds octave keys to the screen keyboard and takes the knob colours from
   Mendelejew. Codex released it, with no new findings
   ([review](docs/CODEX_REVIEW_0.3.1.md)); not in a DAW yet.
-* 0.4.0 adds the [modulation](#modulation). Built and tested automatically;
-  not reviewed yet ([review brief](docs/CODEX_PRUEFAUFTRAG_0.4.0.md)) and
-  not in a DAW yet. Nobody has looked at its new window parts: the
+* 0.4.0 adds the [modulation](#modulation). Codex reviewed it and did not
+  release it ([review](docs/CODEX_REVIEW_0.4.0.md)): ten findings, one of
+  them that a host might not deliver the song's tempo and position. 0.4.1
+  fixes them ([what was done](docs/CODEX_REVIEW_0.4.0_UMSETZUNG.md)); Codex
+  confirmed that and found four rare cases more
+  ([review](docs/CODEX_REVIEW_0.4.1.md)), which 0.4.2 fixes
+  ([what was done](docs/CODEX_REVIEW_0.4.1_UMSETZUNG.md)). Built and tested
+  automatically; 0.4.2 is not reviewed yet
+  ([review brief](docs/CODEX_PRUEFAUFTRAG_0.4.2.md)) and not in a DAW yet. Nobody has looked at its new window parts: the
   automatic tests check what the controls do, not how they look.
 * The [build report](docs/BUILD_REPORT_0.1.0.md) describes 0.1.0: what was
   verified then and what was not.
@@ -250,8 +256,11 @@ held": MIDI keys from note-on to note-off, screen keys while the mouse holds
 them. Every strike starts the attack again, from the level the envelope is
 at, without a step. When the last key is let go, the release begins. The
 sound itself still knows no note-off; only the envelope listens to the
-keys. A key struck twice needs one release; a key the host never releases
-holds the gate until the plug-in is switched off or a state is loaded.
+keys. Where the host numbers its notes, each is held on its own, two of the
+same pitch included; without numbers a key struck twice needs one release.
+A key struck and let go within one 12-sample step still gives that step of
+attack. A key the host never releases holds the gate until the plug-in is
+switched off or a state is loaded.
 
 **The depth** is in the knob's own travel: at 100 % a source at +1 moves
 Structure, Brightness, Damping or Position by the knob's whole range, and
@@ -265,19 +274,23 @@ aftertouch push one way, the way of the depth's sign.
 
 **With the song.** A synchronised LFO or S&H takes its speed from the
 host's tempo (120 BPM while the host names none). While the song plays, it
-also takes its place from the song position: bar 5 sounds the same every
-time it is played, a loop repeats exactly, and the S&H brings the same
-values for the same passage. That holds unless RETRIG is on or the rate's
-own ring is in use; then the LFO runs free at the tempo's speed, as it does
-while the song stands still. After a jump in the song the modulation follows
-at the next block.
+also takes its place from the song position: an LFO stands at the same point
+in bar 5 every time it is played, and the S&H draws the same values for the
+same passage. With SMOOTH above 0 the S&H glides to those values from
+wherever it was, so the first step after a jump can differ. For an LFO that
+holds unless RETRIG is on or the rate's own ring is in use; then it runs
+free at the tempo's speed. When the song stops, both run on at the tempo's
+speed from where they are. After a jump in the song the modulation follows
+at the next block; a host that does not count samples has to be more than
+1 ms off for that. While synchronised, one notch of the mouse wheel on RATE
+is one note value.
 
 **What it is not.** No modulation per voice, no polyphonic aftertouch, no
 MPE. One source per input (the mixer makes two of one). The sources run
 once per 12-sample step, 4000 times a second, and the engine's 5 ms
 smoothing rounds their steps off, so a square LFO or an unsmoothed S&H
-moves a knob within about 5 ms, not instantly. The fastest LFO is 20 Hz:
-this is modulation, not FM.
+moves a knob within about 5 ms, not instantly. A free LFO goes up to
+20 Hz, with its rate modulated up to 160 Hz: this is modulation, not FM.
 
 **For the host** every setting is a parameter (IDs 112 to 147, listed in
 `source/parameters.h`). Rates, times, depths, Sustain, Smooth, the wheel

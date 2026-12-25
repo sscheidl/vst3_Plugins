@@ -109,13 +109,18 @@ void Processor::Restart(const ParameterState::Values& values) {
     bridge_.ResetModulation();
     midi_held_.reset();
     numbered_count_ = 0;
+    overflow_id_.fill(-1);
+    overflow_count_ = 0;
     screen_held_.reset();
     gate_sent_ = false;
     tempo_sent_ = kModDefaultTempo;
     playing_sent_ = false;
     song_clock_ = 0.0;
     song_samples_ = 0;
-    song_block_ = 0;
+    block_count_ = 0;
+    block_position_ = 0.0;
+    block_samples_ = 0;
+    drift_blocks_ = 0;
     meter_sent_.fill(-1.0f); // no value: the window hears the first one
     meter_wait_ = 0;
     for(int setting = 0; setting < kModParamCount; ++setting)
@@ -334,10 +339,18 @@ void Processor::HoldNote(int32 id, int32 channel, int32 pitch) {
         for(std::size_t i = 0; i < numbered_count_; ++i)
             if(numbered_held_[i].id == id && numbered_held_[i].key == key)
                 return; // the same note again
+        if(overflow_id_[key] == id)
+            return; // likewise: it stays where it is, room or not
         if(numbered_count_ < numbered_held_.size()) {
             numbered_held_[numbered_count_++] = {id, key};
             return;
         }
+        // The last one struck stands for all of its key. It is held for
+        // certain, so its release is still to come.
+        if(overflow_id_[key] == -1)
+            ++overflow_count_;
+        overflow_id_[key] = id;
+        return;
     }
     midi_held_.set(key);
 }
@@ -357,20 +370,28 @@ bool Processor::EndNote(int32 id, int32 channel, int32 pitch) {
         }
         return false;
     };
+    const auto end_overflow = [&] {
+        if(overflow_id_[key] == -1 || (id != -1 && overflow_id_[key] != id))
+            return false;
+        overflow_id_[key] = -1;
+        --overflow_count_;
+        return true;
+    };
     // With a number it ends that note, or one that was struck without a
     // number, never one with another number.
-    if(id != -1 && end_numbered(false))
+    if(id != -1 && (end_numbered(false) || end_overflow()))
         return true;
     if(midi_held_.test(key)) {
         midi_held_.reset(key);
         return true;
     }
     // Without a number it ends the oldest note of its channel and pitch.
-    return id == -1 && end_numbered(true);
+    return id == -1 && (end_numbered(true) || end_overflow());
 }
 
 void Processor::UpdateGate(int32 offset) {
-    const bool held = numbered_count_ > 0 || midi_held_.any() || screen_held_.any();
+    const bool held =
+        numbered_count_ > 0 || overflow_count_ > 0 || midi_held_.any() || screen_held_.any();
     if(held == gate_sent_)
         return;
     // A control like the others: the last state of a quantum is the one that
@@ -379,19 +400,55 @@ void Processor::UpdateGate(int32 offset) {
     gate_sent_ = held;
 }
 
+bool Processor::SongDrifted(double off, double tolerance, int32 num_samples, double& make_good) {
+    if(!(std::fabs(off) > tolerance)) {
+        drift_blocks_ = 0;
+        return false;
+    }
+    if(drift_blocks_ == 0 || (off > 0.0) != (drift_least_ > 0.0)) {
+        drift_blocks_ = 0;
+        drift_samples_ = 0;
+        drift_least_ = off;
+    } else if(std::fabs(off) < std::fabs(drift_least_)) {
+        drift_least_ = off;
+    }
+    drift_samples_ += num_samples;
+    if(++drift_blocks_ < kSongDriftBlocks
+       || static_cast<double>(drift_samples_) < kSongDriftSeconds * adapter_.HostRate())
+        return false;
+    make_good = drift_least_;
+    drift_blocks_ = 0;
+    return true;
+}
+
 void Processor::ReadTransport(const ProcessContext* context, int32 num_samples) {
     double tempo = kModDefaultTempo, position = 0.0;
-    bool playing = false, jumped = false;
+    bool playing = false, tempo_known = false;
+    // Of the host's sample count: whether it shows a jump, and whether it
+    // has run on by just the last block.
+    bool jumped = false, steady = false;
     if(context) {
-        // The sample count is there in every host that knows a song. One that
-        // stands still while the song plays is none.
-        const int64 off = context->projectTimeSamples - song_samples_;
-        jumped = (off > kSongJumpSamples || off < -kSongJumpSamples)
-                 && context->projectTimeSamples != song_samples_ - song_block_;
-        song_samples_ = context->projectTimeSamples + num_samples;
-        song_block_ = num_samples;
-        if((context->state & ProcessContext::kTempoValid) && context->tempo > 0.0
-           && std::isfinite(context->tempo))
+        const int64 count = context->projectTimeSamples;
+        const int64 off = count - song_samples_;
+        if(block_samples_ > 0 && count == block_count_) {
+            // Where the last block began. If the position is there again too,
+            // that block was a whole pass of a loop. If not, the count stands
+            // still while the song plays: a host that does not keep one.
+            const double passed = block_samples_ * tempo_sent_ / (60.0 * adapter_.HostRate());
+            jumped = std::fabs(context->projectTimeMusic - block_position_) < 0.5 * passed;
+        } else {
+            steady = off >= -kSongJumpSamples && off <= kSongJumpSamples;
+            jumped = !steady;
+        }
+        song_samples_ = count + num_samples;
+        if(num_samples > 0) { // a call without samples is no block of the song
+            block_count_ = count;
+            block_position_ = context->projectTimeMusic;
+            block_samples_ = num_samples;
+        }
+        tempo_known = (context->state & ProcessContext::kTempoValid) && context->tempo > 0.0
+                      && std::isfinite(context->tempo);
+        if(tempo_known)
             tempo = context->tempo;
         position = context->projectTimeMusic;
         playing = (context->state & ProcessContext::kPlaying)
@@ -400,7 +457,8 @@ void Processor::ReadTransport(const ProcessContext* context, int32 num_samples) 
     }
     // As the modulation will have it: the event carries a float.
     tempo = static_cast<double>(static_cast<float>(tempo));
-    if(tempo != tempo_sent_) {
+    const bool same_tempo = tempo == tempo_sent_;
+    if(!same_tempo) {
         adapter_.AddEvent(0, ModControlEvent(kModTempoControl, tempo));
         tempo_sent_ = tempo;
     }
@@ -408,12 +466,28 @@ void Processor::ReadTransport(const ProcessContext* context, int32 num_samples) 
     // shows a jump (a seek, a loop), and when it is not where the modulation
     // counted to: after a jump in a host without such a count, or a tempo that
     // moved within a block. In between the modulation counts by itself, so
-    // the result does not depend on how the host cuts its blocks.
-    const double tolerance = kSongResyncSeconds * tempo / 60.0;
-    if(playing
-       && (!playing_sent_ || jumped || !(std::fabs(position - song_clock_) <= tolerance))) {
-        adapter_.AddEvent(0, SongPositionEvent(position));
-        song_clock_ = position;
+    // the result does not depend on how the host cuts its blocks. With a
+    // steady count and tempo a small difference is the host's rounding, and
+    // following it would make every block repeat a bit of the song.
+    if(playing) {
+        const double off = position - song_clock_;
+        const double tolerance = kSongResyncSeconds * tempo / 60.0;
+        const bool count_decides = playing_sent_ && steady && same_tempo && tempo_known
+                                   && std::fabs(off) <= kSongCoarseBeats;
+        double tell = position;
+        bool due;
+        if(count_decides) {
+            double make_good = 0.0;
+            due = SongDrifted(off, tolerance, num_samples, make_good);
+            tell = song_clock_ + make_good;
+        } else {
+            due = !playing_sent_ || jumped || !(std::fabs(off) <= tolerance);
+            drift_blocks_ = 0;
+        }
+        if(due) {
+            adapter_.AddEvent(0, SongPositionEvent(tell));
+            song_clock_ = tell;
+        }
     }
     if(playing != playing_sent_) {
         adapter_.AddEvent(0, ModControlEvent(kModPlayingControl, playing ? 1.0 : 0.0));

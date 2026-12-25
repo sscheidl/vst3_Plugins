@@ -28,7 +28,7 @@ Hosts: **Studio One 7**, **Tracktion Waveform 14**, **Ableton Live 12 Lite**.
 Note per item and host: ok, or what happened. A crash or a hang ends the test
 for that host; note the last step.
 
-## New in 0.4.0, to try
+## New in 0.4.0 to 0.4.2, to try
 
 The modulation. Nothing of this has been seen or heard by anyone yet: the
 automatic tests check what the controls do and what reaches the engine, not
@@ -41,8 +41,8 @@ how the rings, arcs and the MOD page look or whether the result is musical.
 | 10.3 | Click the ring at BRIGHTNESS, choose LFO 1; drag the ring upwards | A list of nine entries opens below the ring. With a source the ring lights up; dragging grows an arc on the ring, an amber arc appears around the knob and a white dot runs along it; the sound gets brighter and darker once a second | | | |
 | 10.4 | Rest the mouse on that ring; Ctrl+click it; turn the mouse wheel over it | The tooltip reads "Brightness ← LFO 1, +40 %" or the like (the arrow shows as an arrow). Ctrl+click: depth 0, the knob's arc goes, the ring stays lit. Wheel: 1 % per notch | | | |
 | 10.5 | Click **MOD** beside the title, then **ENG** | Five boxes: LFO 1, LFO 2, ENV, S&H, MIX. The window keeps its size; voices, KEYS and the keyboard stay. Nothing overlaps at 50 %, 100 %, 200 % | | | |
-| 10.6 | LFO 1: turn RATE and SHAPE; switch SYNC on and turn RATE again | Free: 0.05 to 20 Hz. With SYNC the value reads as a note value ("1/4", "1/8T", "2 bars") and the knob moves in steps. Each shape is audible on a modulated Brightness | | | |
-| 10.7 | SYNC on, start the song, loop two bars | The modulation is the same in every pass of the loop, and in time with the click. Stop: it runs on at the tempo | | | |
+| 10.6 | LFO 1: turn RATE and SHAPE; switch SYNC on and turn RATE again | Free: 0.05 to 20 Hz. With SYNC the value reads as a note value ("1/4", "1/8T", "2 bars") and the knob moves in steps, one per notch of the mouse wheel (since 0.4.1). Each shape is audible on a modulated Brightness | | | |
+| 10.7 | SYNC on, start the song, loop two bars | The modulation is the same in every pass of the loop, and in time with the click, at the song's tempo and not at 120 BPM. Stop: it runs on at the tempo, S&H without a jump (since 0.4.1) | | | |
 | 10.8 | RETRIG on, play single notes | Every note starts the wave at the same point | | | |
 | 10.9 | ENV on Structure, depth +60 %: hold a key, let go; play legato | The knob's dot rises with the key, falls to the sustain level and returns after the release. A second key while the first is held starts the attack again without a jump | | | |
 | 10.10 | S&H on Tune with the lock closed, then open | Closed: random notes of the chromatic scale within an octave around the knob. Open: random pitches in between. SMOOTH glides | | | |
