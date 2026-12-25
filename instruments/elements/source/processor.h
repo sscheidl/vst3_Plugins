@@ -71,6 +71,11 @@ class Processor : public Steinberg::Vst::AudioEffect {
     // rendering do not sound later.
     static constexpr std::chrono::milliseconds kKeyboardNoteLifetime{500};
 
+    // The key of a note (see NoteKey in engine.h) from the screen keyboard:
+    // a channel of its own beyond MIDI's sixteen, so that a screen key and
+    // the same note from the host are two keys (EL-R09).
+    static constexpr std::uint8_t kScreenChannel = 16;
+
     // For tests.
     const StreamAdapter& Adapter() const { return adapter_; }
     const Engine& SynthEngine() const { return engine_; }

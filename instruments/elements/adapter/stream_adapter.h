@@ -36,14 +36,16 @@
 
 namespace elements_synth {
 
-constexpr const char* kAdapterVersion = "0.1.0";
+constexpr const char* kAdapterVersion = "0.1.1";
 
 struct EngineEvent {
     enum Type : std::uint8_t { kNoteOn, kNoteOff, kAllNotesOff, kControl, kPitchBend };
     Type type = kNoteOn;
     std::uint8_t index = 0;   // note or control
-    std::uint16_t data = 0;   // velocity
+    std::uint8_t data = 0;    // velocity
+    std::uint8_t channel = 0; // of a note
     float value = 0.0f;       // control value, or the wheel in semitones
+    std::int32_t id = -1;     // of a note: the host's number for it, negative for none
 };
 
 // What the adapter drives.

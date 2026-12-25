@@ -62,6 +62,8 @@ struct Ev {
     Kind kind;
     int a;        // pitch or parameter id
     double value; // velocity (0..1) or normalized value
+    int id = -1;     // of a note: the host's number for it, -1 for none
+    int channel = 0; // of a note
 };
 using HostScore = std::vector<Ev>;
 
@@ -70,6 +72,13 @@ Ev NoteOn(std::int64_t sample, int pitch, int velocity) {
 }
 Ev NoteOff(std::int64_t sample, int pitch) {
     return {sample, Ev::kNoteOff, pitch, 0.0};
+}
+// The same with the host's number for the note and its channel.
+Ev NoteOnAs(std::int64_t sample, int pitch, int velocity, int id, int channel = 0) {
+    return {sample, Ev::kNoteOn, pitch, velocity / 127.0, id, channel};
+}
+Ev NoteOffAs(std::int64_t sample, int pitch, int id, int channel = 0) {
+    return {sample, Ev::kNoteOff, pitch, 0.0, id, channel};
 }
 Ev Param(std::int64_t sample, ParamID id, double value) {
     return {sample, Ev::kParam, static_cast<int>(id), value};
@@ -144,10 +153,14 @@ class PluginHost {
                     event.type = Event::kNoteOnEvent;
                     event.noteOn.pitch = static_cast<int16>(ev.a);
                     event.noteOn.velocity = static_cast<float>(ev.value);
+                    event.noteOn.noteId = ev.id;
+                    event.noteOn.channel = static_cast<int16>(ev.channel);
                 } else {
                     event.type = Event::kNoteOffEvent;
                     event.noteOff.pitch = static_cast<int16>(ev.a);
                     event.noteOff.velocity = static_cast<float>(ev.value);
+                    event.noteOff.noteId = ev.id;
+                    event.noteOff.channel = static_cast<int16>(ev.channel);
                 }
                 CHECK(events_.addEvent(event) == kResultOk);
             }
@@ -615,6 +628,47 @@ void TestState() {
                         NoteOn(chord.position + 200, 67, 100)});
         chord.Run(480);
         CHECK(engine.Polyphony() == 1 && engine.ActiveVoices() == 1 && engine.SoundingNote() == 67);
+    }
+
+    // Two notes of one pitch from the host (EL-R09): the release of one
+    // does not end the other. Bowed and dry, so that a held key keeps its
+    // level and a released one loses it.
+    {
+        const auto level_after = [&](const HostScore& notes, int held) {
+            HostScore score = DryPatch();
+            score.push_back(Param(0, kParamPolyphony, PolyphonyNormalized(1)));
+            score.push_back(Param(0, kParamStrikeLevel, 0.0));
+            score.push_back(Param(0, kParamBowLevel, 0.9));
+            score.insert(score.end(), notes.begin(), notes.end());
+            PluginHost host({rate}, score);
+            host.Run(96000);
+            const Engine& engine = host.processor->SynthEngine();
+            CHECK(engine.Polyphony() == 2 && engine.HeldCount() == held);
+            return Level(host.right, rate, 1.5, 2.0);
+        };
+        // Numbered by the host, as VST3 has it.
+        const double both = level_after({NoteOnAs(0, 60, 100, 11), NoteOnAs(4800, 60, 100, 12)}, 2);
+        const double one = level_after({NoteOnAs(0, 60, 100, 11), NoteOnAs(4800, 60, 100, 12),
+                                        NoteOffAs(24000, 60, 11)}, 1);
+        const double none = level_after({NoteOnAs(0, 60, 100, 11), NoteOnAs(4800, 60, 100, 12),
+                                         NoteOffAs(24000, 60, 11), NoteOffAs(24000, 60, 12)}, 0);
+        CHECK(one > both - 9.0 && none < one - 20.0);
+        // Not numbered, on two channels.
+        const double channels = level_after({NoteOnAs(0, 60, 100, -1, 0), NoteOnAs(4800, 60, 100, -1, 1),
+                                             NoteOffAs(24000, 60, -1, 0)}, 1);
+        CHECK(channels > both - 9.0);
+        // A host that gives every note the number 0: the pitch still tells
+        // the notes apart, and a key struck twice is one key.
+        const double chord = level_after({NoteOnAs(0, 60, 100, 0), NoteOnAs(0, 67, 100, 0),
+                                          NoteOffAs(24000, 60, 0)}, 1);
+        const double twice = level_after({NoteOnAs(0, 60, 100, 0), NoteOnAs(4800, 60, 100, 0),
+                                          NoteOffAs(24000, 60, 0)}, 0);
+        CHECK(chord > none + 20.0 && twice < one - 20.0);
+        // A channel outside MIDI's sixteen counts as the first.
+        level_after({NoteOnAs(0, 60, 100, -1, 40), NoteOffAs(24000, 60, -1, 0)}, 0);
+        std::printf("notes: of two notes of one pitch, numbered or on two channels, the release "
+                    "of one leaves the other (level 1.5 s later: both held %.1f dB, one %.1f dB, "
+                    "none %.1f dB)\n", both, one, none);
     }
 
     // The controller reads the same state; the wheel returns to its centre.

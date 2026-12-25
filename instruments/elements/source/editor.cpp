@@ -469,8 +469,17 @@ void Editor::GripDragged(const CPoint& where) {
     // window's upper left corner stays where it is, so the same mouse
     // position always asks for the same size: the drag cannot oscillate.
     const double zoom = frame->getZoom();
-    SetZoom(EditorZoomForCorner(where.x * zoom + grip_offset_x_, where.y * zoom + grip_offset_y_,
-                                scale_, settings_.keyboard));
+    const double asked = EditorZoomForCorner(where.x * zoom + grip_offset_x_,
+                                             where.y * zoom + grip_offset_y_, scale_,
+                                             settings_.keyboard);
+    // A move too small for another pixel changes nothing. A new zoom for the
+    // same size would not go to the host, but VSTGUI sets the native window
+    // to a size with a fraction on its way to the new zoom, which Windows
+    // cuts off: the window would be a pixel smaller for a moment (EL-R07).
+    const EditorSize size = EditorSizeFor(scale_ * asked, settings_.keyboard);
+    if(size.width == rect.getWidth() && size.height == rect.getHeight())
+        return;
+    SetZoom(asked);
 }
 
 void Editor::UserChanged() {

@@ -853,7 +853,11 @@ void TestPolyphony() {
         engine.Render(l, r);
         engine.InjectFaultForTest();
         engine.Render(l, r);
-        CHECK(engine.RestartCount() == 1 && engine.HeldCount() == 0 && !engine.Gate());
+        // Every key is up. The voices the guard did not have to restart had
+        // their gates open in this quantum and see them closed in the next.
+        CHECK(engine.RestartCount() == 1 && engine.HeldCount() == 0 && engine.Gate());
+        engine.Render(l, r);
+        CHECK(!engine.Gate());
         engine.Reset();
         CHECK(probe.Count() == 0);
 
@@ -869,6 +873,242 @@ void TestPolyphony() {
                     "takes %.1f us (16 voices at once: %.0f us; one quantum lasts 500 us)\n",
                     1e6 * spent / 16.0, 1e6 * spent);
     }
+}
+
+// Which key a note is (EL-R09): two notes of one pitch are two keys if the
+// host numbers them or plays them on two channels. Letting one go leaves the
+// other, with one voice and with more.
+void TestNoteKeys() {
+    float l[Engine::kMaxQuantum], r[Engine::kMaxQuantum];
+    for(const int voices : {1, 2}) {
+        Engine engine;
+        CHECK(engine.Prepare(kRate));
+        engine.SetPolyphony(voices);
+        const auto step = [&] { engine.Render(l, r); };
+        // Numbered by the host.
+        engine.NoteOn(60, 100, NoteKey{11, 0});
+        step();
+        step();
+        engine.NoteOn(60, 100, NoteKey{12, 0});
+        step();
+        step();
+        CHECK(engine.HeldCount() == 2 && engine.ActiveVoices() == voices && engine.Gate());
+        engine.NoteOff(60, NoteKey{11, 0});
+        step();
+        CHECK(engine.HeldCount() == 1 && engine.Gate());
+        engine.NoteOff(60, NoteKey{11, 0}); // up already
+        engine.NoteOff(60, NoteKey{13, 0}); // never down
+        engine.NoteOff(60, NoteKey{-1, 3}); // no number, and nothing on that channel
+        step();
+        CHECK(engine.HeldCount() == 1 && engine.Gate());
+        engine.NoteOff(60, NoteKey{12, 0});
+        step();
+        CHECK(engine.HeldCount() == 0 && !engine.Gate());
+
+        // Without numbers the channel tells them apart.
+        engine.NoteOn(62, 100, NoteKey{-1, 0});
+        engine.NoteOn(62, 100, NoteKey{-1, 1});
+        step();
+        step();
+        CHECK(engine.HeldCount() == 2 && engine.ActiveVoices() == voices && engine.Gate());
+        engine.NoteOff(62, NoteKey{-1, 0});
+        step();
+        CHECK(engine.HeldCount() == 1 && engine.Gate());
+        engine.NoteOff(62, NoteKey{-1, 5}); // another channel's
+        step();
+        CHECK(engine.HeldCount() == 1 && engine.Gate());
+        engine.NoteOff(62, NoteKey{-1, 1});
+        step();
+        CHECK(engine.HeldCount() == 0 && !engine.Gate());
+
+        // A release without a number for notes that have one: the older one
+        // first, and nothing hangs.
+        engine.NoteOn(64, 100, NoteKey{21, 0});
+        step();
+        engine.NoteOn(64, 100, NoteKey{22, 0});
+        step();
+        step();
+        CHECK(engine.HeldCount() == 2);
+        engine.NoteOff(64);
+        step();
+        CHECK(engine.HeldCount() == 1 && engine.Gate());
+        engine.NoteOff(64, NoteKey{21, 0}); // that was the one: up already
+        step();
+        CHECK(engine.HeldCount() == 1 && engine.Gate());
+        engine.NoteOff(64);
+        step();
+        CHECK(engine.HeldCount() == 0 && !engine.Gate());
+    }
+
+    // A new note of a pitch whose voice is free strikes that voice again, as
+    // a key struck twice does: a host that numbers its notes plays the same
+    // resonators as one that does not.
+    {
+        Engine engine;
+        CHECK(engine.Prepare(kRate));
+        engine.SetPolyphony(4);
+        const auto step = [&] { engine.Render(l, r); };
+        engine.NoteOn(60, 100, NoteKey{1, 0});
+        engine.NoteOn(67, 100, NoteKey{2, 0});
+        step();
+        engine.NoteOff(67, NoteKey{2, 0});
+        engine.NoteOff(60, NoteKey{1, 0});
+        step();
+        engine.NoteOn(67, 100, NoteKey{3, 0});
+        engine.NoteOn(60, 100, NoteKey{4, 0});
+        step();
+        step();
+        CHECK(engine.ActiveVoices() == 2 && engine.HeldCount() == 2);
+        // While the first is held, a second one of the pitch gets its own.
+        engine.NoteOn(60, 100, NoteKey{5, 0});
+        step();
+        step();
+        CHECK(engine.ActiveVoices() == 3 && engine.HeldCount() == 3);
+    }
+    std::printf("keys: two notes of one pitch, numbered by the host or on two channels, are let "
+                "go one by one, with one voice and with more\n");
+}
+
+// A voice that is wanted again while it still fades out (EL-R10): no held
+// key gives way for it. The key waits on it for the rest of the fade and
+// then plays as on a voice at rest, sample for sample.
+void TestVoiceWantedWhileFading() {
+    float l[Engine::kMaxQuantum], r[Engine::kMaxQuantum];
+    const int fade = 8; // quanta, 4 ms
+    for(const bool let_go : {false, true}) {
+        Engine busy, plain;
+        CHECK(busy.Prepare(kRate) && plain.Prepare(kRate));
+        for(Engine* engine : {&busy, &plain}) {
+            engine->SetPolyphony(2);
+            SetDry(*engine);
+            engine->NoteOn(60, 100);
+        }
+        busy.NoteOn(64, 100); // the second voice, which `plain` leaves at rest
+        for(int q = 0; q < 200; ++q) {
+            busy.Render(l, r);
+            plain.Render(l, r);
+        }
+        CHECK(busy.ActiveVoices() == 2 && plain.ActiveVoices() == 1);
+        busy.SetPolyphony(1);
+        busy.Render(l, r);
+        plain.Render(l, r);
+        busy.SetPolyphony(2);
+        CHECK(busy.HeldCount() == 1 && busy.SoundingNote() == 60);
+        busy.NoteOn(67, 100); // the second voice has seven quanta of its fade to go
+        if(let_go)
+            busy.NoteOff(67);
+        CHECK(busy.HeldCount() == (let_go ? 1 : 2) && busy.SoundingNote() == 67);
+        for(int q = 1; q < fade; ++q) {
+            busy.Render(l, r);
+            plain.Render(l, r);
+        }
+        // Here the fade is over, and `plain` gets the key on its voice at rest.
+        plain.NoteOn(67, 100);
+        if(let_go)
+            plain.NoteOff(67);
+        Take a, b;
+        Render(busy, a, 0.3);
+        Render(plain, b, 0.3);
+        CHECK(a.left == b.left && a.right == b.right);
+        CHECK(busy.ActiveVoices() == 2 && busy.HeldCount() == (let_go ? 1 : 2));
+        const double played = ToneLevel(a.right, 67, 0.0, 0.3);
+        const double none = ToneLevel(a.right, 70, 0.0, 0.3);
+        CHECK(played > none + 20.0);
+        // The key that was held all along still is.
+        busy.NoteOff(67);
+        busy.Render(l, r);
+        CHECK(busy.HeldCount() == 1 && busy.Gate());
+        busy.NoteOff(60);
+        busy.Render(l, r);
+        CHECK(busy.HeldCount() == 0 && !busy.Gate());
+        if(!let_go)
+            std::printf("voices: a key struck on a voice that still fades out waits for the end "
+                        "of the fade and then plays as on a voice at rest, sample for sample "
+                        "(fundamental %.1f dB, an unplayed note %.1f dB); the held key stays\n",
+                        played, none);
+    }
+
+    // Fewer voices again while the key waits: it is forgotten with the voice.
+    {
+        Engine engine;
+        CHECK(engine.Prepare(kRate));
+        engine.SetPolyphony(2);
+        engine.NoteOn(60, 100);
+        engine.NoteOn(64, 100);
+        for(int q = 0; q < 100; ++q)
+            engine.Render(l, r);
+        engine.SetPolyphony(1);
+        engine.Render(l, r);
+        engine.SetPolyphony(2);
+        engine.NoteOn(67, 100);
+        engine.Render(l, r);
+        engine.SetPolyphony(1);
+        CHECK(engine.HeldCount() == 1 && engine.SoundingNote() == 60);
+        for(int q = 0; q < fade; ++q)
+            engine.Render(l, r);
+        CHECK(engine.ActiveVoices() == 1 && engine.HeldCount() == 1 && engine.Gate());
+    }
+}
+
+// The guard restarts one voice. The others play on as if nothing had
+// happened: with the controls as they are (EL-R12), and a key struck on one
+// of them right away strikes (EL-R11).
+void TestGuardLeavesOtherVoices() {
+    float l[Engine::kMaxQuantum], r[Engine::kMaxQuantum];
+    Engine hit, calm;
+    Take a, b;
+    for(Engine* engine : {&hit, &calm}) {
+        CHECK(engine->Prepare(kRate));
+        engine->SetPolyphony(2);
+        // Far from the DSP's own defaults, reverb included.
+        engine->JumpControl(Control::Geometry, 0.85f);
+        engine->JumpControl(Control::Brightness, 0.9f);
+        engine->JumpControl(Control::Damping, 0.3f);
+        engine->JumpControl(Control::Position, 0.75f);
+        engine->JumpControl(Control::Space, 0.8f);
+        // The first voice takes a key while no exciter is up, and stays
+        // silent: the guard will find nothing of it to take away.
+        engine->JumpControl(Control::BowLevel, 0.0f);
+        engine->JumpControl(Control::BlowLevel, 0.0f);
+        engine->JumpControl(Control::StrikeLevel, 0.0f);
+        engine->NoteOn(48, 100);
+        for(int q = 0; q < 4; ++q)
+            engine->Render(l, r);
+        engine->NoteOff(48);
+        Take silent;
+        Render(*engine, silent, 2.0);
+        CHECK(Energy(silent.left) == 0.0 && Energy(silent.right) == 0.0);
+        engine->JumpControl(Control::StrikeLevel, 0.8f);
+        engine->NoteOn(67, 100); // the second voice: the first was let go later than never
+        Take& take = engine == &hit ? a : b;
+        Render(*engine, take, 0.05);
+        CHECK(engine->ActiveVoices() == 2 && engine->HeldCount() == 1);
+    }
+    CHECK(a.left == b.left && a.right == b.right && Energy(a.right) > 1e-4);
+    hit.InjectFaultForTest(); // strikes the first voice
+    Render(hit, a, 0.0005);
+    Render(calm, b, 0.0005);
+    calm.AllNotesOff(); // what the guard does to the keys
+    // The second voice's DSP had its gate open in that quantum.
+    CHECK(hit.RestartCount() == 1 && hit.HeldCount() == 0 && hit.Gate());
+    CHECK(calm.RestartCount() == 0);
+    hit.NoteOn(67, 100);
+    calm.NoteOn(67, 100);
+    const std::size_t from = a.right.size();
+    Render(hit, a, 0.3);
+    Render(calm, b, 0.3);
+    float apart = 0.0f, peak = 0.0f;
+    for(std::size_t i = 0; i < a.right.size(); ++i) {
+        apart = std::fmax(apart, std::fmax(std::fabs(a.left[i] - b.left[i]),
+                                           std::fabs(a.right[i] - b.right[i])));
+        if(i >= from)
+            peak = std::fmax(peak, std::fabs(a.right[i]));
+    }
+    std::printf("guard: with two voices, the one it did not restart plays on and strikes again "
+                "at once (peak %.3f); largest difference to an engine without the fault %.3g\n",
+                peak, apart);
+    CHECK(a.left == b.left && a.right == b.right);
+    CHECK(peak > 0.05f && hit.RestartCount() == 1);
 }
 
 // Random notes, controls and numbers of voices, everything at once.
@@ -1190,7 +1430,10 @@ int main() {
     TestSpace();
     TestSmoothingAndVolume();
     TestPolyphony();
+    TestNoteKeys();
+    TestVoiceWantedWhileFading();
     TestGuardAndAllocations();
+    TestGuardLeavesOtherVoices();
     TestAdapter();
     TestStability(48000.0);
     TestStability(96000.0);

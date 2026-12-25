@@ -222,7 +222,7 @@ void Processor::StrikeToHost(IEventList* output, int note, int velocity) {
 
 void Processor::ReleaseKey(IEventList* output, int note) {
     // The engine ignores the release of a key it does not hold.
-    adapter_.AddEvent(0, NoteOffEvent(static_cast<unsigned>(note)));
+    adapter_.AddEvent(0, NoteOffEvent(static_cast<unsigned>(note), NoteKey{-1, kScreenChannel}));
     ReleaseToHost(output, note);
 }
 
@@ -262,7 +262,7 @@ void Processor::PlayKeyboardNote(IEventList* output, const KeyboardNote& key,
         return; // struck while nobody was rendering
     if(key.struck <= keyboard_valid_after_)
         return; // struck before the state that was loaded since
-    adapter_.AddEvent(0, NoteOnEvent(key.note, key.velocity));
+    adapter_.AddEvent(0, NoteOnEvent(key.note, key.velocity, NoteKey{-1, kScreenChannel}));
     StrikeToHost(output, key.note, key.velocity);
 }
 
@@ -281,6 +281,13 @@ void Processor::ReadEvents(IEventList& events, int32 num_samples) {
         const int32 pitch = on ? event.noteOn.pitch : event.noteOff.pitch;
         if(pitch < 0 || pitch > 127)
             continue;
+        // Which note of this pitch: the host's number for it where it gives
+        // one, else the channel. Two notes of one pitch can sound at once,
+        // and the release of one must not end the other (EL-R09).
+        const int32 note_id = on ? event.noteOn.noteId : event.noteOff.noteId;
+        const int32 channel = on ? event.noteOn.channel : event.noteOff.channel;
+        const NoteKey key{note_id >= 0 ? note_id : -1,
+                          static_cast<std::uint8_t>(channel >= 0 && channel < 16 ? channel : 0)};
         // Offsets outside the block or running backwards are pulled into order.
         const int32 offset = std::max(std::clamp<int32>(event.sampleOffset, 0, last), previous);
         previous = offset;
@@ -288,12 +295,13 @@ void Processor::ReadEvents(IEventList& events, int32 num_samples) {
         if(!on || !(velocity > 0.0f) || !std::isfinite(velocity)) {
             // A note-off, or a note-on with velocity 0, which MIDI uses for
             // one. A velocity that is no number releases too: the safe side.
-            adapter_.AddEvent(offset, NoteOffEvent(static_cast<unsigned>(pitch)));
+            adapter_.AddEvent(offset, NoteOffEvent(static_cast<unsigned>(pitch), key));
             continue;
         }
         const long scaled = std::lround(std::min(velocity, 1.0f) * 127.0f);
-        adapter_.AddEvent(offset, NoteOnEvent(static_cast<unsigned>(pitch),
-                                              static_cast<unsigned>(std::clamp(scaled, 1L, 127L))));
+        adapter_.AddEvent(offset,
+                          NoteOnEvent(static_cast<unsigned>(pitch),
+                                      static_cast<unsigned>(std::clamp(scaled, 1L, 127L)), key));
     }
 }
 

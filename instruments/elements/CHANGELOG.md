@@ -1,5 +1,39 @@
 # Changes
 
+## 0.2.1 (2026-12-25)
+
+Fixes after Codex's reviews of 0.1.5 and 0.2.0
+([0.1.5](docs/CODEX_REVIEW_0.1.5.md), [0.2.0](docs/CODEX_REVIEW_0.2.0.md),
+[what was done](docs/CODEX_REVIEW_0.2.0_UMSETZUNG.md)).
+
+* Two notes of one pitch are two keys where the host tells them apart, by
+  its number for the note (the VST3 note id) or by the MIDI channel: letting
+  one go no longer ends the other, with one voice and with more (EL-R09).
+  With more than one voice each has its own voice while both are held; a
+  note of a pitch whose voice is free still strikes that voice again. A
+  screen key and the same note from the host are two keys as well. A release
+  without a number for a note that came with one lets go the oldest such
+  note, so nothing hangs.
+* The number of voices turned down and up again within 4 ms: a key that
+  finds no free voice waits on the voice that is still fading out and
+  strikes when the fade is over, instead of taking the voice of a held key
+  (EL-R10).
+* After the guard against non-finite samples restarted a voice, a key struck
+  on another voice in the next quantum strikes (EL-R11), and the other
+  voices keep the controls' values during that quantum (EL-R12). The guard
+  has never acted in any test or measurement.
+* A move of the resize grip too small for another pixel changes nothing;
+  before, the window could be one pixel smaller for a moment (EL-R07).
+* Corrected, from 0.1.5: with SPACE below 0.1 the reverb, though not heard,
+  goes on listening, and it now hears the centred signal. Notes played there
+  and SPACE then turned up: the tail that comes in is not the one of 0.1.4,
+  on either channel. Notes played with SPACE at 0.1 or above are as before,
+  sample for sample (EL-R08; see Known differences in the README).
+* Engine 0.2.1, adapter 0.1.1: a note carries its number and channel. DSP
+  core, parameters and states unchanged. Notes of different pitches, and a
+  key struck twice by a host that does not number its notes, play as in
+  0.2.0, sample for sample.
+
 ## 0.2.0 (2026-12-25)
 
 Polyphony, at the user's request.

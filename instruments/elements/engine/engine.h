@@ -24,7 +24,16 @@
 
 namespace elements_synth {
 
-constexpr const char* kEngineVersion = "0.2.0";
+constexpr const char* kEngineVersion = "0.2.1";
+
+// Which key a note belongs to, beyond its pitch: a host can hold two notes of
+// one pitch at the same time and let them go one by one. `id` is the host's
+// own number for the note, or negative if it has none. Number, channel and
+// pitch together are the key.
+struct NoteKey {
+    std::int32_t id = -1;
+    std::uint8_t channel = 0;
+};
 
 class Engine {
   public:
@@ -67,14 +76,18 @@ class Engine {
     // The number of voices, 1 to kMaxVoices; 1 at the start, and kept by
     // Reset(). With one voice the engine is the monophonic instrument,
     // sample for sample. With more, every key has a voice of its own: the
-    // one it had before if it is struck again, else one whose key is up, the
-    // one let go longest ago; with every key down the voice struck longest
-    // ago gives way. A voice rings on after its key went up. All voices share
-    // the controls and the pitch wheel. Voices that are silent cost nothing
-    // (the first one excepted, which always runs).
+    // one it had before if it is struck again, else one of its pitch whose
+    // key is up, else any whose key is up, the one let go longest ago; with
+    // every key down the voice struck longest ago gives way. A voice rings on
+    // after its key went up. All voices share the controls and the pitch
+    // wheel. Voices that are silent cost nothing (the first one excepted,
+    // which always runs).
     //
     // A change acts at the next quantum. Voices that stay go on untouched;
-    // those that go fade out within 4 ms. Does not allocate.
+    // those that go fade out within 4 ms and their keys are forgotten. A
+    // voice that is wanted again while it still fades out is not given up
+    // for it: a key waits on it for the rest of the fade, then strikes.
+    // Does not allocate.
     void SetPolyphony(int voices);
     int Polyphony() const;
 
@@ -88,11 +101,16 @@ class Engine {
     // A key goes down, velocity 1..127. With one voice it becomes the
     // sounding note; if the gate is already open it closes for one quantum,
     // so that every key strikes. Other notes and velocities are ignored.
-    void NoteOn(unsigned note, unsigned velocity);
+    // Two notes of one pitch with different keys are two keys: with more
+    // than one voice each has its own.
+    void NoteOn(unsigned note, unsigned velocity, NoteKey key = {});
     // A key goes up. With one voice: if it was the sounding one, the most
     // recent key still held takes over without a new strike; with none left
     // the gate closes. With more voices the gate of the key's voice closes.
-    void NoteOff(unsigned note);
+    // Only this key goes up, whatever else plays its pitch. A release
+    // without the host's number for a note that came with one lets go the
+    // oldest such note of its channel and pitch.
+    void NoteOff(unsigned note, NoteKey key = {});
     void AllNotesOff();
     // The pitch wheel, in semitones.
     void SetPitchBend(float semitones);
@@ -103,7 +121,7 @@ class Engine {
 
     // For tests and diagnostics. With more than one voice, note, strength
     // and pitch are those of the voice struck last.
-    bool Gate() const;              // as the DSP last saw it: of any voice
+    bool Gate() const;              // as the DSP saw it in the last quantum: of any voice
     int SoundingNote() const;       // the key that sets the pitch, -1 before the first
     int HeldCount() const;          // keys remembered; with more voices, gates held open
     int ActiveVoices() const;       // voices rendered in the last quantum

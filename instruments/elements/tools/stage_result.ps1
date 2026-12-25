@@ -47,7 +47,9 @@ foreach ($document in 'README.md', 'CHANGELOG.md', 'UPSTREAM.md', 'SHA256SUMS.up
     'docs\CLAUDE_PRUEFAUFTRAG_0.1.4.md', 'docs\DSP_INVESTIGATION_0.1.4.md',
     'docs\CLAUDE_REVIEW_0.1.4.md', 'docs\CODEX_PRUEFAUFTRAG_0.1.4.md',
     'docs\CODEX_REVIEW_0.1.4.md', 'docs\CODEX_PRUEFAUFTRAG_0.1.5.md',
-    'docs\CODEX_PRUEFAUFTRAG_0.2.0.md') {
+    'docs\CODEX_PRUEFAUFTRAG_0.2.0.md', 'docs\CODEX_REVIEW_0.1.5.md',
+    'docs\CODEX_REVIEW_0.2.0.md', 'docs\CODEX_REVIEW_0.2.0_UMSETZUNG.md',
+    'docs\CODEX_PRUEFAUFTRAG_0.2.1.md', 'docs\CODEX_REVIEW_0.2.1_NACHPRUEFUNG.md') {
     $source = Join-Path $plugin $document
     if (Test-Path $source) { Copy-Item $source (Join-Path $target (Split-Path $document -Leaf)) -Force }
 }
