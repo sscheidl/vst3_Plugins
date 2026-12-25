@@ -195,7 +195,7 @@ klingen als 0.2.1.
 ## Ergebnisse
 
 Build mit Visual Studio 2026 Build Tools, Worktree `.work/elements-0.1.5/wt`
-auf `0fa231b` plus die Änderungen von 0.2.2.
+auf `0fa231b` plus die Änderungen, die danach als `0f735ee` committet wurden.
 
 | | Release | Debug |
 | --- | --- | --- |
