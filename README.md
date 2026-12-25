@@ -24,7 +24,7 @@ prove and records what was learned.
 | [`instruments/`](instruments/) | Plug-ins that generate sound from MIDI (VST3 category `Instrument`) |
 | [`effects/`](effects/) | Plug-ins that only process incoming audio (VST3 category `Fx`) |
 | [`common/`](common/) | Code shared by several plug-ins. Empty so far |
-| [`docs/`](docs/) | Planning and decisions ([PLANUNG.md](docs/PLANUNG.md), German) |
+| [`docs/`](docs/) | [Planning and decisions](docs/PLANUNG.md) and [GUI standard template](docs/GUI_STANDARD_TEMPLATE.md) (German) |
 | `external/vst3sdk` | Steinberg VST3 SDK 3.8.0 as a Git submodule |
 | `scripts/` | Helper scripts |
 
