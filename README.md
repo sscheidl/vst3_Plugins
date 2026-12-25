@@ -16,6 +16,7 @@ prove and records what was learned.
 | [Toy Piano Classic](instruments/toy-piano-classic/) | Instrument | 0.3.2: builds, validated, tested and code-reviewed; 0.1.0 loads in Studio One, not yet listened to |
 | [Mendelejew](instruments/elements/) | Instrument | 0.2.3: up to 16 voices, octave keys, resize grip, Damping as in Kekulé, true 48 kHz Elements DSP; builds, validated and tested automatically; released by Codex; not tried in a DAW yet. An earlier build played in Studio One |
 | [Kekulé](instruments/torus-classic/) | Instrument | 0.3.1: builds, validated and tested automatically; 4, 8 or 16 voices, octave keys, no Plug-in Nap; released by Codex, not tried in a DAW yet; 0.1.0 loads and plays in Studio One |
+| [Messier](instruments/messier/) | Instrument | 1.0.0-beta.2: granular looper and phase vocoder on a WAV file, bit-exact against the firmware core; round window with galaxies or the waveform, nine looks, one-octave keyboard; builds, validated and tested automatically; released as a GitHub pre-release; played in Studio One |
 
 ## Layout
 
@@ -81,6 +82,8 @@ how long the window takes per resize step.
 ## License
 
 [MIT](LICENSE). Third-party code is listed in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Messier contains one part under
+the LGPL 2.1 or later, its phase vocoder from Csound; see
+[its README](instruments/messier/README.md#license).
 
 VST is a registered trademark of Steinberg Media Technologies GmbH.
