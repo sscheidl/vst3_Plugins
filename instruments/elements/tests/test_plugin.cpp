@@ -660,6 +660,15 @@ void TestState() {
         const double reserved_zero = level_after({NoteOnAs(0, 60, 100, -1000), NoteOnAs(4800, 60, 100, -1001),
                                                   NoteOnAs(24000, 60, 0, -1001)}, 1);
         CHECK(reserved > both - 9.0 && reserved_zero > both - 9.0);
+        // One voice for a while and two again, a key in between that takes
+        // the voice and gives it back; then a release without a number
+        // (EL-R17). It is that of the older of the two, the one that sounds:
+        // no key is left on a voice.
+        level_after({NoteOnAs(0, 60, 100, 11), NoteOnAs(4800, 60, 100, 12),
+                     Param(9600, kParamPolyphony, PolyphonyNormalized(0)),
+                     NoteOnAs(14400, 67, 100, 13), NoteOffAs(19200, 67, 13),
+                     Param(24000, kParamPolyphony, PolyphonyNormalized(1)),
+                     NoteOffAs(28800, 60, -1)}, 0);
         // Not numbered, on two channels.
         const double channels = level_after({NoteOnAs(0, 60, 100, -1, 0), NoteOnAs(4800, 60, 100, -1, 1),
                                              NoteOffAs(24000, 60, -1, 0)}, 1);

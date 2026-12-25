@@ -24,7 +24,7 @@
 
 namespace elements_synth {
 
-constexpr const char* kEngineVersion = "0.2.2";
+constexpr const char* kEngineVersion = "0.2.3";
 
 // Which key a note belongs to, beyond its pitch: a host can hold two notes of
 // one pitch at the same time and let them go one by one. `id` is the host's
@@ -93,8 +93,9 @@ class Engine {
     // those that go fade out within 4 ms and their keys are forgotten. A
     // voice that is wanted again while it still fades out is not given up
     // for it: a key waits on it for the rest of the fade, then strikes. The
-    // fade itself is not touched by the key that waits, whatever becomes of
-    // it. Does not allocate.
+    // fade is that of the tone the voice played last: a key that waits, or
+    // one struck just before the voice went and never rendered, has no part
+    // in it. Does not allocate.
     void SetPolyphony(int voices);
     int Polyphony() const;
 
@@ -125,7 +126,8 @@ class Engine {
     // it comes without the number and so counts as the oldest of its pitch
     // (EL-R14). kLostKeys of them are remembered; beyond that the one
     // remembered longest is dropped, and a release without a number that was
-    // meant for it then lets go the oldest note of the pitch that sounds.
+    // meant for it is taken for the next oldest note of its pitch, silent or
+    // sounding: a note of that pitch may then end one release early.
     void NoteOff(unsigned note, NoteKey key = {});
     void AllNotesOff();
     // The pitch wheel, in semitones.

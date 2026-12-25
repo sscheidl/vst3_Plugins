@@ -2,7 +2,7 @@
 
 A VST3 instrument around the modal synthesis DSP of the Mutable Instruments
 Elements module: bow, blow and strike exciters, a modal resonator, a stereo
-reverb. One voice or, since 0.2.0, up to 16, played from MIDI. Version 0.2.2, phase 1 of the project,
+reverb. One voice or, since 0.2.0, up to 16, played from MIDI. Version 0.2.3, phase 1 of the project,
 with the fixes from the Codex review of 0.1.0
 ([review](docs/CODEX_REVIEW_0.1.0.md), [what was done](docs/CODEX_REVIEW_0.1.0_UMSETZUNG.md))
 and from its follow-up check
@@ -32,8 +32,11 @@ rare situations. 0.2.1 fixes them
 check ([check](docs/CODEX_REVIEW_0.2.1_NACHPRUEFUNG.md)) found them fixed
 and four new faults in what 0.2.1 had added: two in which a release ends
 the wrong note, two with voices that fade out. 0.2.2 fixes those
-([what was done](docs/CODEX_REVIEW_0.2.1_UMSETZUNG.md)); Codex's check of it
-is open ([brief](docs/CODEX_PRUEFAUFTRAG_0.2.2.md)).**
+([what was done](docs/CODEX_REVIEW_0.2.1_UMSETZUNG.md)). Codex's check of it
+([check](docs/CODEX_REVIEW_0.2.2_NACHPRUEFUNG.md)) found them fixed and two
+more of the same kinds, each after a change of the number of voices. 0.2.3
+fixes those ([what was done](docs/CODEX_REVIEW_0.2.2_UMSETZUNG.md)); Codex's
+check of it is open ([brief](docs/CODEX_PRUEFAUFTRAG_0.2.3.md)).**
 Details and every measured number are in the
 [build report](docs/BUILD_REPORT_0.1.0.md); the measurements of 0.1.1 are in
 [DSP_MEASUREMENTS_0.1.1.md](docs/DSP_MEASUREMENTS_0.1.1.md).
@@ -142,7 +145,8 @@ voices, or, with one voice, it was the seventeenth key held. Its release is
 still its own and lets go no other note. That matters for a host that
 numbers its notes but releases them without the number: such a release is
 taken for the oldest note of its pitch and channel, sounding or not (since
-0.2.2; 32 silent keys are remembered).
+0.2.2; 32 silent keys are remembered, and with more than that held down
+without a voice a note of the pitch may end one release early).
 
 **Level.** The voices are added as they are and go through the output stage
 together: a note is as loud with 16 voices as with one. A loud chord is
@@ -167,8 +171,9 @@ first voice keeps its key. The remaining voices' sounds are not moved to
 other voices, and keys held on them are forgotten: press them again. A voice
 that is wanted again while it still fades out finishes its fade first; a key
 that finds no other free voice waits those few milliseconds on it (since
-0.2.1). The fade is the same with or without a key waiting; a key that is
-let go while it waits gives its place to the next one (since 0.2.2).
+0.2.1). The fade is that of the tone the voice played last, with or without
+a key waiting; a key that is let go while it waits gives its place to the
+next one (since 0.2.2).
 
 ## Window and planned extensions (0.1.4, 0.1.5)
 
@@ -348,7 +353,7 @@ have the same class IDs. Nothing is installed automatically.
 | Test | What it shows |
 | --- | --- |
 | `elements.dsp` | The core at 32 kHz is the original, bit for bit. At 48 and 96 kHz: a single mode's ringing at every resonance and the resonator's start filters, pitch, decay of single partials, level by band, each against the original. Writes its measurements to `dsp-measurements-Release.md` in the build directory; a Debug build compares fewer scenarios and leaves the measurements out |
-| `elements.engine` | Voice and note priority, pitch, the three exciters, the resonator's parameters, reverb and freeze, smoothing, polyphony (one key with 16 voices is the monophonic instrument sample for sample, chords, which voice a key gets, voices going back to rest, changing the number, no allocation), two notes of one pitch told apart by number (negative ones included) or channel, the release of a key that lost its voice, a key waiting on a voice that still fades out and what becomes of the fade and of the next key when it is dropped or let go, the guard leaving the other voices as they are (each compared sample for sample with an engine that was spared the situation), 90 s of random input at 48 and 96 kHz and 30 s with up to 16 voices without a non-finite sample or a hanging note, the adapter's timing and block-size independence. Prints the load with 1, 8 and 16 voices |
+| `elements.engine` | Voice and note priority, pitch, the three exciters, the resonator's parameters, reverb and freeze, smoothing, polyphony (one key with 16 voices is the monophonic instrument sample for sample, chords, which voice a key gets, voices going back to rest, changing the number, no allocation), two notes of one pitch told apart by number (negative ones included) or channel, the release of a key that lost its voice (also after a change to one voice and back, and with more such keys than are remembered), a key waiting on a voice that still fades out and what becomes of the fade and of the next key when it is dropped or let go, the guard leaving the other voices as they are (each compared sample for sample with an engine that was spared the situation), 90 s of random input at 48 and 96 kHz and 30 s with up to 16 voices without a non-finite sample or a hanging note, the adapter's timing and block-size independence. Prints the load with 1, 8 and 16 voices |
 | `elements.plugin` | The plug-in as a host sees it: buses, notes, two notes of one pitch with note ids or channels, velocity, pitch wheel, automation, state, block sizes, five host sample rates, 64-bit buffers, the screen keyboard's messages, a full keyboard queue (also with UI and audio threads at once) and a full or missing MIDI output list, the output bound at every host rate |
 | `elements.provenance` | The files from upstream are what `SHA256SUMS.upstream` says |
 

@@ -176,9 +176,14 @@ Codex' Nachprüfung
 fand sie behoben und vier neue Befunde in dem, was 0.2.1 hinzugefügt hatte:
 zwei, bei denen ein Note-off die falsche Note beendet, und zwei bei
 ausblendenden Stimmen. 0.2.2 (2026-12-25) behebt sie
-([Umsetzung](../instruments/elements/docs/CODEX_REVIEW_0.2.1_UMSETZUNG.md));
-die Prüfung von 0.2.2 steht aus
-([Prüfauftrag 0.2.2](../instruments/elements/docs/CODEX_PRUEFAUFTRAG_0.2.2.md)).
+([Umsetzung](../instruments/elements/docs/CODEX_REVIEW_0.2.1_UMSETZUNG.md)).
+Die zweite Nachprüfung
+([Nachprüfung 0.2.2](../instruments/elements/docs/CODEX_REVIEW_0.2.2_NACHPRUEFUNG.md))
+fand sie behoben und zwei weitere derselben Art, beide nach einem Wechsel
+der Stimmenzahl. 0.2.3 (2026-12-25) behebt sie
+([Umsetzung](../instruments/elements/docs/CODEX_REVIEW_0.2.2_UMSETZUNG.md));
+die Prüfung von 0.2.3 steht aus
+([Prüfauftrag 0.2.3](../instruments/elements/docs/CODEX_PRUEFAUFTRAG_0.2.3.md)).
 Messwerte und Testprotokoll stehen im
 [Build-Bericht](../instruments/elements/docs/BUILD_REPORT_0.1.0.md), die
 offene Abnahme in der

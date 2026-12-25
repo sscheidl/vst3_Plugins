@@ -1,12 +1,13 @@
-# DAW-Prüfliste: Mendelejew 0.2.2 (Projekt Elements)
+# DAW-Prüfliste: Mendelejew 0.2.3 (Projekt Elements)
 
-Gilt für 0.2.2: Korrekturen aus dem Codex-Review und seinen Nachprüfungen
+Gilt für 0.2.3: Korrekturen aus dem Codex-Review und seinen Nachprüfungen
 (0.1.2), Reglerfarben (0.1.3), Oktavtasten, Damping-Richtung und Navigation
 (0.1.4), Stereobild bei kleinem Space, Tooltips gesperrter Tasten und
 Griff-Feld (0.1.5), Polyphonie (0.2.0, Abschnitt „Polyphonie"), Korrekturen
 aus Codex' Prüfung von 0.1.5 und 0.2.0 (0.2.1, Nr. P13 bis P15 und 4b) und
-aus seiner Nachprüfung von 0.2.1 (0.2.2, Nr. P16); der Dateiname bleibt der
-der ersten Fassung.
+aus seinen Nachprüfungen von 0.2.1 und 0.2.2 (0.2.2 und 0.2.3, Nr. P16;
+0.2.3 hat keinen eigenen Schritt, seine zwei Fälle sind am Instrument kaum
+gezielt herzustellen); der Dateiname bleibt der der ersten Fassung.
 
 Was automatisch nicht prüfbar ist und in der DAW (Studio One) noch aussteht.
 Ergebnisse bitte hier eintragen: PASS, FAIL mit kurzer Beschreibung, oder

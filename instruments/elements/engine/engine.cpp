@@ -442,8 +442,8 @@ void Engine::SetPolyphony(int voices) {
     s.polyphony = voices;
     s.held_count = 0;
     // What the voices that stay are playing goes on untouched. Those that go
-    // fade out with the note they have; their keys play no more, one that
-    // waited on a fading voice too. A voice that is one of the voices again
+    // fade out with the note they last played; their keys play no more, one
+    // that waited on a fading voice too. A voice that is one of the voices again
     // before its fade is over finishes it all the same: see ChooseVoice().
     for(int i = voices; i < kMaxVoices; ++i) {
         Impl::Voice& v = s.voice[i];
@@ -451,8 +451,13 @@ void Engine::SetPolyphony(int voices) {
             s.Lose(v.note, v.velocity, v.key, v.stamp);
         if(v.active && v.fade_left == 0) {
             v.fade_left = kFadeQuanta;
-            v.dsp_note = v.note;
-            v.dsp_velocity = v.velocity;
+            // What fades is what the DSP played last, not a key that came
+            // since and never got to it (EL-R18). A voice that was never
+            // rendered has played nothing: it idles with its key's note.
+            if(!v.used) {
+                v.dsp_note = v.note;
+                v.dsp_velocity = v.velocity;
+            }
         }
         v.gate = v.gap_pending = v.strike_pending = false;
     }
@@ -619,10 +624,13 @@ void Engine::NoteOff(unsigned note, NoteKey key) {
     if(!v.gate || !Impl::SameKey(v.note, v.key, note, key))
         return;
     if(s.held_count > 0) {
-        // The most recent key still held takes over; no new strike.
+        // The most recent key still held takes over; no new strike. The
+        // voice is that key's from here on, with the time of its strike: a
+        // release without a number asks which key is the oldest (EL-R17).
         v.note = s.held[s.held_count - 1].note;
         v.velocity = s.held[s.held_count - 1].velocity;
         v.key = s.held[s.held_count - 1].key;
+        v.stamp = s.held[s.held_count - 1].stamp;
     } else {
         v.gate = false;
     }

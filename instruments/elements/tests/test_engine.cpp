@@ -1115,6 +1115,78 @@ void TestReleaseOfKeysWithoutVoice() {
         CHECK(engine.HeldCount() == 0 && !engine.Gate());
     }
 
+    // Down to one voice and up again, with a key in between that takes the
+    // one voice and gives it back (EL-R17): the key that got the voice back
+    // is as old as it was, and a release without a number is its own before
+    // it is that of the younger key that has no voice. With one voice
+    // throughout it is the same.
+    for(const bool back_up : {true, false}) {
+        Engine engine;
+        CHECK(engine.Prepare(kRate));
+        engine.SetPolyphony(2);
+        const auto step = [&] { engine.Render(l, r); };
+        engine.NoteOn(60, 100, NoteKey{11, 0});
+        step();
+        engine.NoteOn(60, 100, NoteKey{12, 0});
+        step();
+        engine.SetPolyphony(1); // 11 keeps the first voice, 12 has none
+        for(int q = 0; q < 10; ++q)
+            step();
+        engine.NoteOn(67, 100, NoteKey{13, 0});
+        step();
+        step();
+        engine.NoteOff(67, NoteKey{13, 0}); // 11 takes over again
+        step();
+        CHECK(engine.HeldCount() == 1 && engine.SoundingNote() == 60 && engine.Gate());
+        if(back_up)
+            engine.SetPolyphony(2);
+        engine.NoteOff(60); // that of 11, the older one
+        step();
+        CHECK(engine.HeldCount() == 0 && !engine.Gate());
+        engine.NoteOff(60); // that of 12
+        step();
+        CHECK(engine.HeldCount() == 0 && !engine.Gate());
+        // Nothing is left of either: a new note of the pitch is let go by
+        // the first release.
+        engine.NoteOn(60, 100, NoteKey{14, 0});
+        step();
+        step();
+        engine.NoteOff(60);
+        step();
+        CHECK(engine.HeldCount() == 0 && !engine.Gate());
+    }
+
+    // More keys of one pitch without a voice than are remembered. The ones
+    // remembered longest are dropped, so there are fewer keys known than
+    // releases to come: the releases take the keys in order, the silent ones
+    // first, and the two that sound end two releases early. Nothing hangs.
+    {
+        Engine engine;
+        CHECK(engine.Prepare(kRate));
+        engine.SetPolyphony(2);
+        const auto step = [&] { engine.Render(l, r); };
+        const int keys = Engine::kLostKeys + 4; // two sound, two are dropped
+        for(int i = 0; i < keys; ++i) {
+            engine.NoteOn(60, 100, NoteKey{100 + i, 0});
+            step();
+        }
+        CHECK(engine.HeldCount() == 2);
+        for(int i = 0; i < Engine::kLostKeys; ++i)
+            engine.NoteOff(60);
+        step();
+        CHECK(engine.HeldCount() == 2 && engine.Gate());
+        engine.NoteOff(60);
+        step();
+        CHECK(engine.HeldCount() == 1 && engine.Gate());
+        engine.NoteOff(60);
+        step();
+        CHECK(engine.HeldCount() == 0 && !engine.Gate());
+        engine.NoteOff(60); // the two releases left over find nothing
+        engine.NoteOff(60);
+        step();
+        CHECK(engine.HeldCount() == 0 && !engine.Gate());
+    }
+
     // More such keys than are remembered: nothing hangs once all are up.
     {
         Engine engine;
@@ -1270,6 +1342,42 @@ void TestVoiceWantedWhileFading() {
     std::printf("voices: a key that waited on a fading voice and was dropped (all notes off, "
                 "fewer voices, guard) leaves the fade as it is; largest difference to a fade "
                 "without it %.3g\n", apart);
+
+    // The same for a key that takes a sounding voice and is sent away with
+    // it before the voice was rendered again (EL-R18): what fades is the
+    // tone the voice played, bowed here so that it is there to be retuned.
+    {
+        Engine with, without;
+        Take a, b;
+        for(Engine* engine : {&with, &without}) {
+            CHECK(engine->Prepare(kRate));
+            engine->SetPolyphony(2);
+            engine->JumpControl(Control::BowLevel, 0.9f);
+            engine->NoteOn(60, 100);
+            engine->NoteOn(64, 100);
+            for(int q = 0; q < 200; ++q)
+                engine->Render(l, r);
+            engine->NoteOn(60, 100); // again: now 64 is the one struck longest ago
+            engine->Render(l, r);
+            engine->Render(l, r);
+            if(engine == &with) {
+                engine->NoteOn(91, 10); // takes the voice of 64
+                CHECK(engine->SoundingNote() == 91 && engine->HeldCount() == 2);
+            }
+            engine->SetPolyphony(1);
+            CHECK(engine->HeldCount() == 1 && engine->SoundingNote() == 60);
+            Render(*engine, engine == &with ? a : b, 0.1);
+            CHECK(engine->ActiveVoices() == 1 && engine->HeldCount() == 1 && engine->Gate());
+        }
+        float gap = 0.0f;
+        for(std::size_t i = 0; i < a.right.size(); ++i)
+            gap = std::fmax(gap, std::fmax(std::fabs(a.left[i] - b.left[i]),
+                                           std::fabs(a.right[i] - b.right[i])));
+        std::printf("voices: a key that took a sounding voice and went with it before the next "
+                    "quantum leaves the fade as it is; largest difference to a fade without it "
+                    "%.3g\n", gap);
+        CHECK(a.left == b.left && a.right == b.right && Energy(a.right) > 1e-6);
+    }
 }
 
 // The guard restarts one voice. The others play on as if nothing had

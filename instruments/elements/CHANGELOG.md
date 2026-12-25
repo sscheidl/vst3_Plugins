@@ -1,5 +1,32 @@
 # Changes
 
+## 0.2.3 (2026-12-25)
+
+Fixes after Codex's second follow-up check
+([check of 0.2.2](docs/CODEX_REVIEW_0.2.2_NACHPRUEFUNG.md),
+[what was done](docs/CODEX_REVIEW_0.2.2_UMSETZUNG.md)). It found the four
+faults of 0.2.1 fixed and two more.
+
+* With one voice, a key that gets the voice back when a later key is let go
+  is as old as it was. In 0.2.2 it counted as young as the key it followed;
+  after a change to more voices, a release without the note's number was
+  then taken for a younger, silent key of the same pitch, and the note went
+  on sounding until the next release (EL-R17).
+* A voice that goes with a smaller number of voices fades with the tone it
+  played last. In 0.2.2 a key that had taken the voice since the last half
+  millisecond, and went with it unheard, gave the fade its pitch and
+  velocity (EL-R18). No such order of events comes from a host, where a
+  change of the number of voices acts before the notes of the same moment;
+  the engine itself allowed it.
+* Corrected in the texts: when more than 32 silent keys are remembered and
+  the oldest is dropped, a release without a number meant for it is taken
+  for the next oldest key of its pitch, silent or sounding, so that a note of
+  that pitch may end one release early. 0.2.2 said "the oldest sounding
+  note".
+* Engine 0.2.3. DSP core, adapter, parameters and states unchanged. Notes
+  without numbers on one channel play as in 0.2.0 to 0.2.2, sample for
+  sample.
+
 ## 0.2.2 (2026-12-25)
 
 Fixes after Codex's follow-up check of 0.2.1
@@ -17,8 +44,8 @@ faults of 0.1.5 and 0.2.0 fixed and four new ones in what 0.2.1 added.
   before. In 0.2.1 its release, where the host sends it without the note's
   number, let go the note of the same pitch that still sounded (EL-R14).
   32 such keys are remembered; beyond that the one remembered longest is
-  dropped, and a release without a number meant for it lets go the oldest
-  sounding note of its pitch, as in 0.2.1.
+  dropped, and a release without a number meant for it is taken for the
+  next oldest key of its pitch (corrected in 0.2.3: silent or sounding).
 * A key that waits on a voice still fading out has no part in the fade. In
   0.2.1 the fading tone took the pitch and velocity of the waiting key when
   that key was dropped before it could play: by all notes off, by fewer
