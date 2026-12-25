@@ -277,15 +277,15 @@ inline EngineEvent PolyphonyEvent(unsigned voices) {
     return event;
 }
 
-// A setting of the modulation, from the host's normalized value. For a list
-// or a switch the step is found here, in double precision, as the display
-// finds it.
+// A setting of the modulation, from the host's normalized value. The step of
+// a list or a switch and the note value of a rate are found here, in double
+// precision, as the display finds them.
 inline EngineEvent ModSettingEvent(unsigned setting, double normalized) {
     EngineEvent event;
     event.type = EngineEvent::kControl;
     event.index = static_cast<std::uint8_t>(kModSettingControl + setting);
     event.value = static_cast<float>(Clamp01(normalized));
-    event.data = static_cast<std::uint16_t>(ModStepIndex(normalized, ModSettingSteps(setting)));
+    event.data = static_cast<std::uint16_t>(ModSettingStep(setting, normalized));
     return event;
 }
 

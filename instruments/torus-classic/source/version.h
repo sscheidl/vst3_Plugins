@@ -18,4 +18,4 @@
 #define stringPluginNameUtf8 "Kekul\xC3\xA9"
 
 // Keep equal to the version in ../CMakeLists.txt and ../components.json.
-#define FULL_VERSION_STR "0.4.0"
+#define FULL_VERSION_STR "0.4.1"

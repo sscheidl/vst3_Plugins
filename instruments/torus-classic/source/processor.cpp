@@ -47,6 +47,8 @@ bool DirectControl(int index, double value, Control& control, float& engine_valu
 
 Processor::Processor() {
     setControllerClass(kControllerUID);
+    // What ReadTransport() reads. A host may leave out what is not asked for.
+    processContextRequirements.needTempo().needProjectTimeMusic().needTransportState();
 }
 
 tresult PLUGIN_API Processor::initialize(FUnknown* context) {
@@ -106,11 +108,14 @@ void Processor::Restart(const ParameterState::Values& values) {
     // project renders the same every time.
     bridge_.ResetModulation();
     midi_held_.reset();
+    numbered_count_ = 0;
     screen_held_.reset();
     gate_sent_ = false;
     tempo_sent_ = kModDefaultTempo;
     playing_sent_ = false;
     song_clock_ = 0.0;
+    song_samples_ = 0;
+    song_block_ = 0;
     meter_sent_.fill(-1.0f); // no value: the window hears the first one
     meter_wait_ = 0;
     for(int setting = 0; setting < kModParamCount; ++setting)
@@ -170,7 +175,7 @@ void Processor::QueueParameter(int32 offset, ParamID id, double value) {
     if(id < kFirstParam || id >= kFirstParam + kParamCount)
         return;
     const int index = static_cast<int>(id - kFirstParam);
-    value = Clamp01(value);
+    value = AcceptedValue(id, Clamp01(value));
     state_.Write(index, value);
     Control control;
     float engine_value;
@@ -179,6 +184,12 @@ void Processor::QueueParameter(int32 offset, ParamID id, double value) {
         return;
     }
     if(IsModParam(id)) {
+        // An input that was off, however briefly, shows its value anew: the
+        // window has taken the dot away and hears nothing of a value that is
+        // the one it heard last.
+        for(int target = 0; target < kModTargetCount; ++target)
+            if(id == ModParam(ModTargetSource(target)) || id == ModDepthParam(target))
+                meter_sent_[static_cast<std::size_t>(target)] = -1.0f;
         adapter_.AddEvent(offset, ModSettingEvent(ModSettingOf(id), value));
         return;
     }
@@ -299,7 +310,9 @@ void Processor::ReadKeyboard(IEventList* output) {
         if(strike.struck <= keyboard_valid_after_)
             continue; // struck before the state that was loaded since
         adapter_.AddEvent(0, NoteEvent(strike.note, strike.velocity));
-        screen_held_.set(strike.note);
+        // One let go already is a strike without a held key: the envelope
+        // rises for one quantum, not for as long as the host's block is.
+        screen_held_.set(strike.note, !Released(strike.note, strike.number));
         screen_strike_[strike.note] = strike.number;
         // Struck again without a release in between: the host's note ends
         // first. If that note-off finds no room, the host keeps the old note
@@ -312,13 +325,52 @@ void Processor::ReadKeyboard(IEventList* output) {
         if(Released(strike.note, strike.number)) // let go already: a short tap
             SendKey(output, strike.note, 0);
     }
-    // A key tapped and let go before this block still held the gate open for
-    // the block: its release is found at the start of the next one.
     UpdateGate(0);
 }
 
+void Processor::HoldNote(int32 id, int32 channel, int32 pitch) {
+    const auto key = static_cast<std::uint16_t>(std::clamp<int32>(channel, 0, 15) * 128 + pitch);
+    if(id != -1) { // VST3: -1 is "no number", every other value is one
+        for(std::size_t i = 0; i < numbered_count_; ++i)
+            if(numbered_held_[i].id == id && numbered_held_[i].key == key)
+                return; // the same note again
+        if(numbered_count_ < numbered_held_.size()) {
+            numbered_held_[numbered_count_++] = {id, key};
+            return;
+        }
+    }
+    midi_held_.set(key);
+}
+
+bool Processor::EndNote(int32 id, int32 channel, int32 pitch) {
+    if(pitch < 0 || pitch > 127)
+        return false;
+    const auto key = static_cast<std::uint16_t>(std::clamp<int32>(channel, 0, 15) * 128 + pitch);
+    const auto end_numbered = [&](bool any_number) {
+        for(std::size_t i = 0; i < numbered_count_; ++i) {
+            if(numbered_held_[i].key != key || (!any_number && numbered_held_[i].id != id))
+                continue;
+            std::copy(numbered_held_.begin() + i + 1, numbered_held_.begin() + numbered_count_,
+                      numbered_held_.begin() + i);
+            --numbered_count_;
+            return true;
+        }
+        return false;
+    };
+    // With a number it ends that note, or one that was struck without a
+    // number, never one with another number.
+    if(id != -1 && end_numbered(false))
+        return true;
+    if(midi_held_.test(key)) {
+        midi_held_.reset(key);
+        return true;
+    }
+    // Without a number it ends the oldest note of its channel and pitch.
+    return id == -1 && end_numbered(true);
+}
+
 void Processor::UpdateGate(int32 offset) {
-    const bool held = midi_held_.any() || screen_held_.any();
+    const bool held = numbered_count_ > 0 || midi_held_.any() || screen_held_.any();
     if(held == gate_sent_)
         return;
     // A control like the others: the last state of a quantum is the one that
@@ -329,8 +381,15 @@ void Processor::UpdateGate(int32 offset) {
 
 void Processor::ReadTransport(const ProcessContext* context, int32 num_samples) {
     double tempo = kModDefaultTempo, position = 0.0;
-    bool playing = false;
+    bool playing = false, jumped = false;
     if(context) {
+        // The sample count is there in every host that knows a song. One that
+        // stands still while the song plays is none.
+        const int64 off = context->projectTimeSamples - song_samples_;
+        jumped = (off > kSongJumpSamples || off < -kSongJumpSamples)
+                 && context->projectTimeSamples != song_samples_ - song_block_;
+        song_samples_ = context->projectTimeSamples + num_samples;
+        song_block_ = num_samples;
         if((context->state & ProcessContext::kTempoValid) && context->tempo > 0.0
            && std::isfinite(context->tempo))
             tempo = context->tempo;
@@ -345,11 +404,14 @@ void Processor::ReadTransport(const ProcessContext* context, int32 num_samples) 
         adapter_.AddEvent(0, ModControlEvent(kModTempoControl, tempo));
         tempo_sent_ = tempo;
     }
-    // The position is told when the song starts and when it is not where the
-    // modulation counted to: after a jump, a loop, or a tempo that moved
-    // within a block. In between the modulation counts by itself, so the
-    // result does not depend on how the host cuts its blocks.
-    if(playing && (!playing_sent_ || !(std::fabs(position - song_clock_) <= kSongResyncBeats))) {
+    // The position is told when the song starts, when the host's sample count
+    // shows a jump (a seek, a loop), and when it is not where the modulation
+    // counted to: after a jump in a host without such a count, or a tempo that
+    // moved within a block. In between the modulation counts by itself, so
+    // the result does not depend on how the host cuts its blocks.
+    const double tolerance = kSongResyncSeconds * tempo / 60.0;
+    if(playing
+       && (!playing_sent_ || jumped || !(std::fabs(position - song_clock_) <= tolerance))) {
         adapter_.AddEvent(0, SongPositionEvent(position));
         song_clock_ = position;
     }
@@ -389,21 +451,14 @@ void Processor::WriteMeters(ProcessData& data) {
 void Processor::ReadEvents(IEventList& events, int32 num_samples) {
     const int32 last = std::max<int32>(num_samples - 1, 0);
     const int32 count = events.getEventCount();
-    int32 previous = 0;
-    // Which key of which channel an event means; 16 * 128 for none.
-    const auto key_of = [](int32 channel, int32 pitch) -> std::size_t {
-        if(pitch < 0 || pitch > 127)
-            return 16 * 128;
-        return static_cast<std::size_t>(std::clamp<int32>(channel, 0, 15)) * 128
-               + static_cast<std::size_t>(pitch);
-    };
+    int32 previous = 0; // of the strikes alone: a note-off does not move them
     for(int32 i = 0; i < count; ++i) {
         Event event{};
         if(events.getEvent(i, event) != kResultOk
            || (event.type != Event::kNoteOnEvent && event.type != Event::kNoteOffEvent))
             continue;
-        // Offsets outside the block or running backwards are pulled into order.
-        const int32 offset = std::max(std::clamp<int32>(event.sampleOffset, 0, last), previous);
+        // Offsets outside the block are pulled into it.
+        const int32 inside = std::clamp<int32>(event.sampleOffset, 0, last);
         // A note-off does not end the sound: a struck resonator rings until
         // it has decayed. It only lets the key go, for the envelope's gate.
         const bool on = event.type == Event::kNoteOnEvent && event.noteOn.velocity > 0.0f
@@ -412,14 +467,13 @@ void Processor::ReadEvents(IEventList& events, int32 num_samples) {
             // Velocity 0 is a note-off; NaN is nothing.
             if(event.type == Event::kNoteOnEvent && !(event.noteOn.velocity == 0.0f))
                 continue;
-            const std::size_t key = event.type == Event::kNoteOnEvent
-                                        ? key_of(event.noteOn.channel, event.noteOn.pitch)
-                                        : key_of(event.noteOff.channel, event.noteOff.pitch);
-            if(key < midi_held_.size() && midi_held_.test(key)) {
-                previous = offset;
-                midi_held_.reset(key);
-                UpdateGate(offset);
-            }
+            const bool ended =
+                event.type == Event::kNoteOnEvent
+                    ? EndNote(event.noteOn.noteId, event.noteOn.channel, event.noteOn.pitch)
+                    : EndNote(event.noteOff.noteId, event.noteOff.channel, event.noteOff.pitch);
+            // The adapter keeps the gate's own changes in order.
+            if(ended)
+                UpdateGate(inside);
             continue;
         }
         // Validate before any rounding or cast.
@@ -428,10 +482,12 @@ void Processor::ReadEvents(IEventList& events, int32 num_samples) {
         if(pitch < 0 || pitch > 127)
             continue;
         const long scaled = std::lround(std::min(velocity, 1.0f) * 127.0f);
+        // Strikes running backwards are pulled into order.
+        const int32 offset = std::max(inside, previous);
         previous = offset;
         adapter_.AddEvent(offset, NoteEvent(static_cast<unsigned>(pitch),
                                             static_cast<unsigned>(std::clamp(scaled, 1L, 127L))));
-        midi_held_.set(key_of(event.noteOn.channel, pitch));
+        HoldNote(event.noteOn.noteId, event.noteOn.channel, pitch);
         UpdateGate(offset);
     }
 }

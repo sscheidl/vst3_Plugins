@@ -373,6 +373,11 @@ void ModRing::EndDrag() {
     pressed_ = dragging_ = false;
 }
 
+void ModRing::LetGo() {
+    ++let_go_;
+    EndDrag();
+}
+
 void ModRing::draw(CDrawContext* context) {
     // Everything is a fraction of the view's size, so it stays sharp at every
     // zoom. Dim without a source; with one, the arc and the dot are lit.
@@ -430,13 +435,14 @@ void ModRing::OpenList() {
         if(CMenuItem* item = menu->addEntry(source == 0 ? "No source" : kModSourceNames[source]))
             item->setChecked(source == source_);
     // The list hangs below the ring. The view is kept alive until the list
-    // has closed, should the window go meanwhile.
+    // has closed, should the window go meanwhile. What is picked counts only
+    // if the ring has stayed in sight.
     const CRect area = getViewSize();
     const auto self = shared(this);
-    menu->popup(frame, CPoint(area.left, area.bottom), [self, menu](COptionMenu*) {
+    menu->popup(frame, CPoint(area.left, area.bottom), [self, menu, opened = let_go_](COptionMenu*) {
         const int32_t result = menu->getLastResult();
         if(result < 0 || result >= static_cast<int32_t>(self->offered_.size())
-           || !self->isAttached())
+           || !self->isAttached() || self->let_go_ != opened)
             return;
         const int source = self->offered_[static_cast<std::size_t>(result)];
         if(source != self->source_ && self->callbacks_.choose)

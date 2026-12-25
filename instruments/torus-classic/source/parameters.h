@@ -171,6 +171,16 @@ inline double Clamp01(double value) {
     return value >= 0.0 ? (value <= 1.0 ? value : 1.0) : 0.0; // NaN becomes 0
 }
 
+// A value for a parameter as the instrument keeps it. The mixer cannot
+// listen to itself, but its two source lists have the numbers of all the
+// others, so a host can pick MIX there: that is no source.
+inline double AcceptedValue(std::uint32_t id, double normalized) {
+    if((id == ModParam(kModMixASource) || id == ModParam(kModMixBSource))
+       && ModStepIndex(normalized, kModSourceCount - 1) == static_cast<int>(ModSource::Mix))
+        return 0.0;
+    return normalized;
+}
+
 // The model a normalized value stands for, by the rule VST3 defines for
 // stepped parameters. Hosts, the parameter's display, its text input and the
 // engine all use this one function.

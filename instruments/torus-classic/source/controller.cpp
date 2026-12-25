@@ -564,7 +564,7 @@ tresult PLUGIN_API Controller::setComponentState(IBStream* state) {
 }
 
 tresult PLUGIN_API Controller::setParamNormalized(ParamID tag, ParamValue value) {
-    const tresult result = EditController::setParamNormalized(tag, value);
+    const tresult result = EditController::setParamNormalized(tag, AcceptedValue(tag, value));
     if(result != kResultOk)
         return result;
     if(tag == kParamTuneFree)

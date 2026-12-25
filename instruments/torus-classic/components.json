@@ -3,7 +3,7 @@
   "product": {
     "id": "torus-classic",
     "name": "Kekulé",
-    "version": "0.4.0",
+    "version": "0.4.1",
     "vendor": "TAUREON",
     "format": "VST3",
     "platform": "Windows x64",
@@ -44,7 +44,7 @@
       "id": "torus-classic.modulation",
       "path": "modulation/",
       "layer": 3,
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "Modulation sources (two LFOs, envelope, sample & hold, mixer, velocity, wheel, aftertouch) and their routing to targets, in control ticks; knows neither the engine nor VST3",
       "interface": "modulation/modulation.h",
       "depends_on": [],
@@ -54,7 +54,7 @@
       "id": "torus-classic.shell",
       "path": "source/",
       "layer": 4,
-      "version": "0.4.0",
+      "version": "0.4.1",
       "description": "VST3 processor, controller, state and editor",
       "depends_on": [
         "torus-classic.engine",

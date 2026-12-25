@@ -255,6 +255,12 @@ class Editor : public Steinberg::Vst::VSTGUIEditor,
     ModRing* MakeRing(int ring, const VSTGUI::CRect& size, const char* name);
     // Shows the views of the current page and hides the others.
     void ShowPage();
+    // Ends every edit the mouse still holds open: before views are hidden or
+    // go away, for they get no mouse-up then.
+    void EndGestures();
+    // One step of the wheel or an arrow key on a rate: one note value while
+    // it is synchronised, one hundredth of the travel otherwise.
+    void SetRateStep(const Knob& knob);
     // The arc on a knob that says how far its input moves it.
     void ShowModRange(int target);
     // The text under one of the mixer's inputs: its source.

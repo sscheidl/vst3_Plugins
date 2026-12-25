@@ -134,8 +134,9 @@ class ModRing : public VSTGUI::CView {
     double Depth() const { return depth_; }
     // The sources the list offers, in its order.
     const std::vector<int>& Offered() const { return offered_; }
-    // Ends a drag that is under way: before the view goes away.
-    void EndDrag();
+    // Before the view goes away or is hidden: ends a drag that is under way,
+    // and a list that is still open no longer chooses anything.
+    void LetGo();
 
     void draw(VSTGUI::CDrawContext* context) override;
     void onMouseDownEvent(VSTGUI::MouseDownEvent& event) override;
@@ -151,6 +152,7 @@ class ModRing : public VSTGUI::CView {
 
   private:
     void UpdateTooltip();
+    void EndDrag();
     void OpenList();
     void Edit(double depth);
 
@@ -162,6 +164,7 @@ class ModRing : public VSTGUI::CView {
     bool pressed_ = false, dragging_ = false;
     VSTGUI::CPoint press_point_;
     double press_depth_ = 0.0;
+    unsigned let_go_ = 0; // counts LetGo(): a list opened before it is void
 };
 
 // A knob that can be modulated: beside what a knob shows anyway, a thin arc

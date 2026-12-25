@@ -75,11 +75,17 @@ class Processor : public Steinberg::Vst::AudioEffect {
     const EngineBridge& Bridge() const { return bridge_; }
     bool GateHeld() const { return gate_sent_; }
 
-    // The host's song position may differ this much, in quarter notes, from
-    // where the modulation believes the song to be before it is told again.
-    // Small enough not to be heard, large enough that a steady song never
-    // triggers it.
-    static constexpr double kSongResyncBeats = 0.01;
+    // The host's song position may differ this much, in seconds, from where
+    // the modulation believes the song to be before it is told again: above
+    // what a host's own rounding brings, so that a steady song never triggers
+    // it. A jump the host's sample count shows is told whatever its size.
+    static constexpr double kSongResyncSeconds = 0.001;
+    // The sample count of a steady song may be off by this much, where a host
+    // derives it from musical time.
+    static constexpr Steinberg::int64 kSongJumpSamples = 1;
+    // Notes with a number of their own that can be held at once; beyond
+    // that, notes count by channel and pitch like those without a number.
+    static constexpr std::size_t kNumberedNotes = 256;
     // How often the window hears what a modulated knob sounds like, and by
     // how much the value has to have moved.
     static constexpr double kMeterSeconds = 0.03;
@@ -111,6 +117,10 @@ class Processor : public Steinberg::Vst::AudioEffect {
     // Tempo and song position for the modulation, at the start of the block.
     void ReadTransport(const Steinberg::Vst::ProcessContext* context,
                        Steinberg::int32 num_samples);
+    // A MIDI note begins or ends, for the envelope's gate. EndNote is false
+    // if no such note is held.
+    void HoldNote(Steinberg::int32 id, Steinberg::int32 channel, Steinberg::int32 pitch);
+    bool EndNote(Steinberg::int32 id, Steinberg::int32 channel, Steinberg::int32 pitch);
     // Tells the modulation whether any key is held, if that changed.
     void UpdateGate(Steinberg::int32 offset);
     // The values of the modulated knobs to the window, now and then.
@@ -143,9 +153,17 @@ class Processor : public Steinberg::Vst::AudioEffect {
     std::bitset<128> release_due_;
     bool release_held_keys_ = false;
 
-    // For the modulation's envelope: the keys that are down. MIDI keys by
-    // channel and pitch; screen keys by pitch, with the strike that pressed
-    // them (see Released()). Owned by the audio thread.
+    // For the modulation's envelope: the keys that are down. MIDI notes the
+    // host numbers (noteId) one by one, in the order they were struck, so two
+    // of the same pitch are two; those without a number by channel and pitch.
+    // Screen keys by pitch, with the strike that pressed them (see
+    // Released()). Owned by the audio thread.
+    struct NumberedNote {
+        Steinberg::int32 id = -1;
+        std::uint16_t key = 0; // channel * 128 + pitch
+    };
+    std::array<NumberedNote, kNumberedNotes> numbered_held_{};
+    std::size_t numbered_count_ = 0;
     std::bitset<16 * 128> midi_held_;
     std::bitset<128> screen_held_;
     std::array<std::uint32_t, 128> screen_strike_{};
@@ -155,6 +173,10 @@ class Processor : public Steinberg::Vst::AudioEffect {
     double tempo_sent_ = kModDefaultTempo;
     bool playing_sent_ = false;
     double song_clock_ = 0.0;
+    // The host's sample count as it has to be at the next block, and the
+    // length of the last one.
+    Steinberg::int64 song_samples_ = 0;
+    Steinberg::int32 song_block_ = 0;
     // What the window was told last, and the samples until it is told again.
     std::array<float, kMeterCount> meter_sent_{};
     Steinberg::int64 meter_wait_ = 0;

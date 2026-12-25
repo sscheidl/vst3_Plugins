@@ -27,7 +27,7 @@
 // synchronised LFO or sample & hold follows that position (so it sits at the
 // same place in the bar every time the song plays) unless it restarts with
 // the notes or its rate is being modulated; then, and while the host is
-// stopped, it runs freely at the speed the tempo gives.
+// stopped, it runs freely at the speed the tempo gives, from where it was.
 #pragma once
 
 #include <array>
@@ -36,7 +36,7 @@
 
 namespace torus_classic {
 
-constexpr const char* kModulationVersion = "0.1.0";
+constexpr const char* kModulationVersion = "0.1.1";
 
 // What an input can listen to. The order is that of the list parameters and
 // of saved projects: never renumber.
@@ -176,6 +176,17 @@ constexpr double kModDivisionBeats[kModDivisionCount] = {
 inline int ModDivisionIndex(double normalized) {
     return ModStepIndex(normalized, kModDivisionCount - 1);
 }
+// Whether a setting is such a rate: continuous, but read as a division while
+// it is synchronised.
+constexpr bool ModIsRate(unsigned setting) {
+    return setting == kModLfo1Rate || setting == kModLfo2Rate || setting == kModSampleHoldRate;
+}
+// The step Modulation::Set() takes along with a value, from the host's double:
+// for a list or a switch its step, for a rate its division, else 0.
+inline int ModSettingStep(unsigned setting, double normalized) {
+    return ModIsRate(setting) ? ModDivisionIndex(normalized)
+                              : ModStepIndex(normalized, ModSettingSteps(setting));
+}
 // The middle of a division's part of the control's travel.
 inline double ModDivisionNormalized(int index) {
     const int clamped = index < 0 ? 0 : (index >= kModDivisionCount ? kModDivisionCount - 1 : index);
@@ -249,18 +260,20 @@ class Modulation {
     // the song stopped at the default tempo. Does not allocate.
     void Reset(std::uint32_t seed = kDefaultSeed);
 
-    // A setting by its normalized value. For a stepped one `step` is the step
-    // the value stands for (ModStepIndex), found by the caller in the host's
-    // double precision. Takes effect with the next Tick().
+    // A setting by its normalized value. `step` is the step or the division
+    // the value stands for (ModSettingStep), found by the caller in the host's
+    // double precision, so that it is the one the display shows. Takes effect
+    // with the next Tick().
     void Set(unsigned setting, float normalized, unsigned step);
     // The same from the value alone.
     void Set(unsigned setting, double normalized) {
         Set(setting, static_cast<float>(normalized),
-            static_cast<unsigned>(ModStepIndex(normalized, ModSettingSteps(setting))));
+            static_cast<unsigned>(ModSettingStep(setting, normalized)));
     }
 
     // What the player does. A strike restarts the envelope and those LFOs
-    // that are set to restart, and becomes the velocity source's value.
+    // that are set to restart, and becomes the velocity source's value. The
+    // envelope rises for at least one Tick(), also if the key is up by then.
     void NoteOn(unsigned velocity);
     // Whether at least one key is held: the envelope's gate.
     void SetGate(bool held) { gate_ = held; }
@@ -306,6 +319,7 @@ class Modulation {
     struct Lfo {
         int shape = 0;
         float rate = 0.0f; // normalized
+        int division = 0;  // what the rate stands for while synchronised
         bool sync = false, retrigger = false;
         Input rate_input;
         double phase = 0.0;
@@ -326,7 +340,7 @@ class Modulation {
         return IsActive(input) ? input.depth * value_[Index(input.source)] : 0.0f;
     }
     // Cycles per tick of something that runs at the given control value.
-    double Speed(float rate, bool sync, float rate_amount) const;
+    double Speed(float rate, int division, bool sync, float rate_amount) const;
     void TickLfo(int index);
     void TickEnvelope();
     void TickSampleHold();
@@ -340,8 +354,10 @@ class Modulation {
     Stage stage_ = Stage::Rest;
     float level_ = 0.0f;
     bool gate_ = false;
+    bool struck_ = false; // a strike the envelope has not risen for yet
 
     float hold_rate_ = 0.0f, hold_smooth_ = 0.0f;
+    int hold_division_ = 0;
     bool hold_sync_ = false;
     double hold_phase_ = 0.0;
     std::int64_t hold_step_ = 0, hold_free_step_ = 0;

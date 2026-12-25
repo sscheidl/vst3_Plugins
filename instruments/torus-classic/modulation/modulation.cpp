@@ -39,8 +39,9 @@ void Modulation::Reset(std::uint32_t seed) {
     env_ = {};
     stage_ = Stage::Rest;
     level_ = 0.0f;
-    gate_ = false;
+    gate_ = struck_ = false;
     hold_rate_ = hold_smooth_ = 0.0f;
+    hold_division_ = 0;
     hold_sync_ = false;
     hold_phase_ = 0.0;
     hold_step_ = hold_free_step_ = 0;
@@ -65,6 +66,9 @@ void Modulation::Set(unsigned setting, float normalized, unsigned step) {
     const auto source = [step] {
         return static_cast<ModSource>(step < static_cast<unsigned>(kModSourceCount) ? step : 0u);
     };
+    const auto division = [step] {
+        return static_cast<int>(step < static_cast<unsigned>(kModDivisionCount) ? step : 0u);
+    };
     const auto depth = [value] { return 2.0f * value - 1.0f; };
     if(setting >= kModFixedSettings) {
         Input& input = target_[(setting - kModFixedSettings) / 2].input;
@@ -78,7 +82,10 @@ void Modulation::Set(unsigned setting, float normalized, unsigned step) {
         Lfo& lfo = lfo_[setting / kModSettingsPerLfo];
         switch(setting % kModSettingsPerLfo) {
             case kModLfo1Shape: lfo.shape = step < static_cast<unsigned>(kLfoShapeCount) ? static_cast<int>(step) : 0; break;
-            case kModLfo1Rate: lfo.rate = value; break;
+            case kModLfo1Rate:
+                lfo.rate = value;
+                lfo.division = division();
+                break;
             case kModLfo1Sync: lfo.sync = step != 0; break;
             case kModLfo1Retrigger: lfo.retrigger = step != 0; break;
             case kModLfo1RateSource: lfo.rate_input.source = source(); break;
@@ -91,7 +98,10 @@ void Modulation::Set(unsigned setting, float normalized, unsigned step) {
         case kModEnvDecay:
         case kModEnvSustain:
         case kModEnvRelease: env_[setting - kModEnvAttack] = value; break;
-        case kModSampleHoldRate: hold_rate_ = value; break;
+        case kModSampleHoldRate:
+            hold_rate_ = value;
+            hold_division_ = division();
+            break;
         case kModSampleHoldSync: hold_sync_ = step != 0; break;
         case kModSampleHoldSmooth: hold_smooth_ = value; break;
         case kModMixMode: mix_product_ = step != 0; break;
@@ -111,6 +121,7 @@ void Modulation::NoteOn(unsigned velocity) {
         static_cast<float>(velocity < 127u ? velocity : 127u) / 127.0f;
     // The envelope rises again from where it stands: no step.
     stage_ = Stage::Attack;
+    struck_ = true;
     for(Lfo& lfo : lfo_)
         if(lfo.retrigger)
             lfo.phase = 0.0;
@@ -121,9 +132,8 @@ void Modulation::SetTempo(double beats_per_minute) {
                                                                          : kModDefaultTempo;
 }
 
-double Modulation::Speed(float rate, bool sync, float rate_amount) const {
-    double hz = sync ? tempo_ / 60.0 / kModDivisionBeats[ModDivisionIndex(rate)]
-                     : ModRateHz(rate);
+double Modulation::Speed(float rate, int division, bool sync, float rate_amount) const {
+    double hz = sync ? tempo_ / 60.0 / kModDivisionBeats[division] : ModRateHz(rate);
     if(rate_amount != 0.0f)
         hz *= std::exp2(kModRateOctaves * rate_amount);
     return hz / tick_rate_;
@@ -134,12 +144,12 @@ void Modulation::TickLfo(int index) {
     const bool modulated = IsActive(lfo.rate_input);
     if(lfo.sync && playing_ && !lfo.retrigger && !modulated) {
         // With the song: the phase is where the position puts it.
-        lfo.phase = Fraction(beats_, kModDivisionBeats[ModDivisionIndex(lfo.rate)]);
+        lfo.phase = Fraction(beats_, kModDivisionBeats[lfo.division]);
         value_[Index(ModSource::Lfo1) + static_cast<std::size_t>(index)] = Wave(lfo.shape, lfo.phase);
         return;
     }
     value_[Index(ModSource::Lfo1) + static_cast<std::size_t>(index)] = Wave(lfo.shape, lfo.phase);
-    lfo.phase += Speed(lfo.rate, lfo.sync, AmountOf(lfo.rate_input));
+    lfo.phase += Speed(lfo.rate, lfo.division, lfo.sync, AmountOf(lfo.rate_input));
     lfo.phase -= std::floor(lfo.phase);
 }
 
@@ -151,9 +161,11 @@ void Modulation::TickEnvelope() {
         return static_cast<float>(1.0 - std::exp(-4.605170186 * seconds_per_tick
                                                  / ModTimeSeconds(time)));
     };
-    // A key let go ends attack and decay alike, from the level reached.
-    if(!gate_ && (stage_ == Stage::Attack || stage_ == Stage::Decay))
+    // A key let go ends attack and decay alike, from the level reached. One
+    // struck and let go within a tick still gets that tick of attack.
+    if(!gate_ && !struck_ && (stage_ == Stage::Attack || stage_ == Stage::Decay))
         stage_ = Stage::Release;
+    struck_ = false;
     switch(stage_) {
         case Stage::Attack:
             level_ += static_cast<float>(seconds_per_tick / ModTimeSeconds(env_[0]));
@@ -194,17 +206,22 @@ void Modulation::TickSampleHold() {
     if(hold_sync_ && playing_) {
         // With the song: the step is the one the position lies in, so a
         // passage brings the same values every time it is played.
-        const double period = kModDivisionBeats[ModDivisionIndex(hold_rate_)];
+        const double period = kModDivisionBeats[hold_division_];
         step = static_cast<std::int64_t>(std::floor(beats_ / period));
         speed = tempo_ / 60.0 / period / tick_rate_;
+        // Should the song stop, or the switch go off, the free run goes on
+        // from here: the same step, with what is left of it.
+        hold_free_step_ = step;
+        hold_phase_ = Fraction(beats_, period);
     } else {
         step = hold_free_step_;
-        speed = Speed(hold_rate_, hold_sync_, 0.0f);
-        hold_phase_ += speed;
-        if(hold_phase_ >= 1.0) {
-            hold_phase_ -= std::floor(hold_phase_);
-            ++hold_free_step_;
-        }
+        speed = Speed(hold_rate_, hold_division_, hold_sync_, 0.0f);
+    }
+    // Where the free run stands at the next tick.
+    hold_phase_ += speed;
+    if(hold_phase_ >= 1.0) {
+        hold_phase_ -= std::floor(hold_phase_);
+        ++hold_free_step_;
     }
     if(!hold_started_ || step != hold_step_) {
         hold_step_ = step;

@@ -52,7 +52,7 @@ inline SavedValues FromVersion1(const std::array<double, kStateV1Values>& old) {
 // unknown version, a state cut short, or a value that is not a finite number
 // from 0 to 1. The model, the tuning switch, the number of voices and the
 // modulation's lists and switches come back as the value of the step they
-// fall on.
+// fall on; a mixer input set to the mixer comes back without a source.
 inline bool ReadSavedValues(Steinberg::IBStream* state, SavedValues& values) {
     Steinberg::IBStreamer stream(state, kLittleEndian);
     Steinberg::int32 version = 0;
@@ -86,7 +86,8 @@ inline bool ReadSavedValues(Steinberg::IBStream* state, SavedValues& values) {
         const int steps = ModSettingSteps(static_cast<unsigned>(setting));
         double& value = read[static_cast<std::size_t>(kSavedModFirst + setting)];
         if(steps > 0)
-            value = ModStepNormalized(ModStepIndex(value, steps), steps);
+            value = AcceptedValue(ModParam(static_cast<unsigned>(setting)),
+                                  ModStepNormalized(ModStepIndex(value, steps), steps));
     }
     values = read;
     return true;

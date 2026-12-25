@@ -293,10 +293,12 @@ void TestEnvelope() {
     mod.SetGate(false);
     const float next = Run(mod, ModSource::Envelope, 1).back();
     CHECK(Near(part, 0.5, 0.01) && next < part && next > part * 0.98f);
-    // A note with no key held (struck and let go within one quantum) still
-    // leaves the envelope at rest in the end.
+    // A note with no key held (struck and let go within one quantum) gets one
+    // tick of attack, then falls to rest.
     Run(mod, ModSource::Envelope, 4000);
     mod.NoteOn(100);
+    CHECK(Near(Run(mod, ModSource::Envelope, 1).back(), 1.0 / (0.05 * kTicks), 1e-6));
+    CHECK(Run(mod, ModSource::Envelope, 1).back() < 1.0 / (0.05 * kTicks));
     CHECK(Run(mod, ModSource::Envelope, 8000).back() == 0.0f);
     // The velocity source holds the last strike.
     CHECK(mod.Value(ModSource::Velocity) == 100.0f / 127.0f);
@@ -350,6 +352,32 @@ void TestSampleHold() {
     Run(song, ModSource::SampleHold, 5555);
     song.SetSongPosition(8.0);
     CHECK(Run(song, ModSource::SampleHold, 8000) == passage);
+
+    // The song stops (or the switch goes off) in the middle of a step: that
+    // step lasts as long as it would have, then the next ones follow.
+    for(const bool stop : {true, false}) {
+        Modulation going = Fresh();
+        going.Set(kModSampleHoldSync, 1.0);
+        going.Set(kModSampleHoldRate, ModDivisionNormalized(8)); // a quarter note
+        going.SetTempo(120.0);
+        going.SetSongPosition(8.25);
+        going.SetPlaying(true);
+        const std::vector<float> on = Run(going, ModSource::SampleHold, 6000);
+        going.SetSongPosition(8.25);
+        const std::vector<float> first = Run(going, ModSource::SampleHold, 500);
+        if(stop) {
+            going.SetPlaying(false);
+        } else {
+            going.Set(kModSampleHoldRate, ModRateNormalized(2.0)); // as fast
+            going.Set(kModSampleHoldSync, 0.0);
+        }
+        const std::vector<float> then = Run(going, ModSource::SampleHold, 5500);
+        CHECK(on[0] != on[1600]);
+        int different = 0; // a tick at each of the steps' ends, for the rounding
+        for(std::size_t i = 0; i < on.size(); ++i)
+            different += (i < 500 ? first[i] : then[i - 500]) != on[i];
+        CHECK(different <= 3);
+    }
 
     // Smoothed: no jumps, and the value still arrives.
     Modulation smooth = Fresh();

@@ -75,6 +75,7 @@ struct Ev {
     Kind kind;
     int a;        // pitch or parameter id
     double value; // velocity (0..1) or normalized value
+    int id = -1;  // a note's own number; -1 for none
 };
 using HostScore = std::vector<Ev>;
 
@@ -83,6 +84,13 @@ Ev NoteOn(std::int64_t sample, int pitch, int velocity) {
 }
 Ev NoteOff(std::int64_t sample, int pitch) {
     return {sample, Ev::kNoteOff, pitch, 0.5};
+}
+// The same with a number of the note's own.
+Ev NoteOnAs(std::int64_t sample, int pitch, int velocity, int id) {
+    return {sample, Ev::kNoteOn, pitch, velocity / 127.0, id};
+}
+Ev NoteOffAs(std::int64_t sample, int pitch, int id) {
+    return {sample, Ev::kNoteOff, pitch, 0.5, id};
 }
 Ev Param(std::int64_t sample, ParamID id, double value) {
     return {sample, Ev::kParam, static_cast<int>(id), value};
@@ -184,12 +192,19 @@ class PluginHost {
         data_.inputEvents = &events_;
         data_.inputParameterChanges = &changes_;
         data_.outputParameterChanges = &output_;
+        // What the plug-in asks for of the song: it gets no more than that.
+        const FUnknownPtr<IProcessContextRequirements> asks(processor->unknownCast());
+        CHECK(asks);
+        requirements_ = asks->getProcessContextRequirements();
     }
 
     // The host's song from now on: its tempo, whether it plays, and where it
     // stands (in quarter notes) at the current sample. A playing song moves
     // on with the samples.
     void SetTransport(bool playing, double tempo, double quarter_notes) {
+        // The sample count jumps with the position, not with the tempo.
+        song_samples_ += std::llround((quarter_notes - SongPosition()) * 60.0
+                                      / (tempo > 0.0 ? tempo : 120.0) * config_.rate);
         transport_ = true;
         playing_ = playing;
         tempo_ = tempo;
@@ -198,6 +213,8 @@ class PluginHost {
     }
     // A host that tells nothing about its song.
     void NoTransport() { transport_ = false; }
+    // A host whose sample count always reads 0.
+    void NoSampleCount() { sample_count_ = false; }
     double SongPosition() const {
         return playing_ ? song_start_
                               + static_cast<double>(position - song_start_sample_) * tempo_
@@ -229,10 +246,12 @@ class PluginHost {
                     event.type = Event::kNoteOnEvent;
                     event.noteOn.pitch = static_cast<int16>(ev.a);
                     event.noteOn.velocity = static_cast<float>(ev.value);
+                    event.noteOn.noteId = ev.id;
                 } else {
                     event.type = Event::kNoteOffEvent;
                     event.noteOff.pitch = static_cast<int16>(ev.a);
                     event.noteOff.velocity = static_cast<float>(ev.value);
+                    event.noteOff.noteId = ev.id;
                 }
                 CHECK(events_.addEvent(event) == kResultOk);
             }
@@ -241,11 +260,18 @@ class PluginHost {
         data_.outputs[0].silenceFlags = 0;
         context_ = {};
         if(transport_) {
-            context_.state = ProcessContext::kTempoValid | ProcessContext::kProjectTimeMusicValid
-                             | (playing_ ? ProcessContext::kPlaying : 0);
             context_.sampleRate = config_.rate;
-            context_.tempo = tempo_;
-            context_.projectTimeMusic = SongPosition();
+            context_.projectTimeSamples = sample_count_ ? song_samples_ : 0;
+            if(requirements_ & IProcessContextRequirements::kNeedTempo) {
+                context_.state |= ProcessContext::kTempoValid;
+                context_.tempo = tempo_;
+            }
+            if(requirements_ & IProcessContextRequirements::kNeedProjectTimeMusic) {
+                context_.state |= ProcessContext::kProjectTimeMusicValid;
+                context_.projectTimeMusic = SongPosition();
+            }
+            if(playing_ && (requirements_ & IProcessContextRequirements::kNeedTransportState))
+                context_.state |= ProcessContext::kPlaying;
         }
         data_.processContext = transport_ ? &context_ : nullptr;
         output_.used = 0;
@@ -275,6 +301,8 @@ class PluginHost {
         if(frames > 0)
             CHECK((data_.outputs[0].silenceFlags == 3) == silent); // the flags tell the truth
         position += frames;
+        if(playing_)
+            song_samples_ += frames;
     }
 
     template <typename NextBlock>
@@ -316,7 +344,9 @@ class PluginHost {
     ProcessContext context_{};
     bool transport_ = false, playing_ = false;
     double tempo_ = 120.0, song_start_ = 0.0;
-    std::int64_t song_start_sample_ = 0;
+    std::int64_t song_start_sample_ = 0, song_samples_ = 0;
+    bool sample_count_ = true;
+    uint32 requirements_ = 0;
 };
 
 struct VaryingBlocks {
@@ -1649,7 +1679,7 @@ void TestState() {
         std::printf("  %d states loaded from a second thread during %lld samples of audio\n",
                     loads.load(), static_cast<long long>(live.position));
     }
-    std::printf("state: version 3 and eleven values, versions 1 and 2 converted; damaged states refused whole; loading "
+    std::printf("state: version 4 and 45 values, versions 1 to 3 converted; damaged states refused whole; loading "
                 "restarts the sound with the new values and a centred pitch wheel\n");
 }
 
@@ -2196,6 +2226,188 @@ void TestModulationPerformance() {
                 "tempo, position, jumps and stops of the song arrive; the window hears a "
                 "modulated knob's value at most every 30 ms; a restart begins the modulation "
                 "anew\n");
+}
+
+// The cases of Codex's review of 0.4.0 (TC-R15 to TC-R24) that need no window.
+void TestModulationReview() {
+    const auto beat_distance = [](double a, double b) { return std::fabs(a - b); };
+    // TC-R16: a key struck and let go within one quantum gives one quantum of
+    // attack, from MIDI and from the screen, whatever the block size.
+    {
+        const auto tap = [](bool screen, int block, int samples) {
+            PluginHost host({48000.0, 2048, false, kRealtime});
+            host.Run(480);
+            if(screen) {
+                CHECK(SendNote(*host.processor, 60) == kResultOk
+                      && SendNote(*host.processor, 60, 0) == kResultOk);
+            } else {
+                host.AddScore({NoteOn(host.position, 60, 100), NoteOff(host.position, 60)});
+            }
+            host.Run(samples, block);
+            CHECK(host.processor->Engine().TriggerCount() == 1 && !host.processor->GateHeld());
+            return host.processor->Bridge().Mod().Value(ModSource::Envelope);
+        };
+        const float peak = tap(false, 12, 12);
+        CHECK(peak > 0.03f && peak < 0.05f); // 0.25 ms of an attack of 6.3 ms
+        CHECK(tap(true, 12, 12) == peak);
+        const float later = tap(false, 12, 2048);
+        CHECK(later > 0.0f && later < peak);
+        for(const int block : {12, 64, 333, 2048})
+            CHECK(tap(true, block, 2048) == later && tap(false, block, 2048) == later);
+        // Struck between two quanta, both events land on the next one.
+        PluginHost host({48000.0, 2048, false, kRealtime});
+        host.AddScore({NoteOn(1, 60, 100), NoteOff(2, 60)});
+        host.Run(24);
+        CHECK(host.processor->Bridge().Mod().Value(ModSource::Envelope) == peak);
+    }
+    // TC-R17: notes with numbers are held one by one.
+    {
+        PluginHost host({48000.0, 2048, false, kRealtime});
+        const auto held_after = [&host](HostScore events) {
+            for(Ev& ev : events)
+                ev.sample = host.position;
+            host.AddScore(events);
+            host.Run(48);
+            CHECK(host.processor->GateHeld() == host.processor->Bridge().Mod().Gate());
+            return host.processor->GateHeld();
+        };
+        CHECK(held_after({NoteOnAs(0, 60, 100, 11), NoteOnAs(0, 60, 100, 12)}));
+        CHECK(held_after({NoteOffAs(0, 60, 11)}));
+        CHECK(held_after({NoteOffAs(0, 60, 11), NoteOffAs(0, 60, 13), NoteOffAs(0, 62, 12)}));
+        CHECK(!held_after({NoteOffAs(0, 60, 12)}));
+        // Every number but -1 is one; the same number again is the same note.
+        CHECK(held_after({NoteOnAs(0, 60, 100, 0), NoteOnAs(0, 60, 100, -2)}));
+        CHECK(held_after({NoteOnAs(0, 60, 100, 0), NoteOffAs(0, 60, 0)}));
+        CHECK(!held_after({NoteOffAs(0, 60, -2)}));
+        // A note-off without a number ends one note, one with a number also a
+        // note struck without.
+        CHECK(held_after({NoteOnAs(0, 60, 100, 11), NoteOnAs(0, 60, 100, 12)}));
+        CHECK(held_after({NoteOff(0, 60)}));
+        CHECK(held_after({NoteOffAs(0, 60, 11)})); // that was the one just ended
+        CHECK(!held_after({NoteOff(0, 60)}));
+        CHECK(held_after({NoteOn(0, 60, 100)}) && !held_after({NoteOffAs(0, 60, 7)}));
+        // More than there is room for: the rest counts by channel and pitch.
+        const int room = static_cast<int>(Processor::kNumberedNotes);
+        HostScore many;
+        for(int id = 0; id < room + 4; ++id)
+            many.push_back(NoteOnAs(0, 60, 100, id));
+        CHECK(held_after(many));
+        many.clear();
+        for(int id = 0; id < room; ++id)
+            many.push_back(NoteOffAs(0, 60, id));
+        CHECK(held_after(many));
+        CHECK(!held_after({NoteOffAs(0, 60, room)}));
+        CHECK(host.allocations == 0);
+    }
+    // TC-R18: a note-off does not move the strikes of an unordered list.
+    {
+        const auto render = [](const HostScore& score) {
+            PluginHost host({48000.0, 2048, false, kRealtime}, score);
+            host.Run(4800, 480);
+            return host.Stereo();
+        };
+        const auto plain = render({NoteOn(0, 60, 100), NoteOn(24, 72, 100)});
+        CHECK(Energy(plain) > 1e-4);
+        CHECK(render({NoteOn(0, 60, 100), NoteOff(120, 60), NoteOn(24, 72, 100)}) == plain);
+    }
+    // TC-R19: the note value of a rate is the one the display shows, also
+    // where a float would fall on the other side of the edge.
+    {
+        const double edge = 8.0 / 17.0 - 1e-10;
+        CHECK(ModDivisionIndex(edge) == 7 && ModDivisionIndex(static_cast<float>(edge)) == 8);
+        PluginHost host({48000.0, 2048, false, kRealtime});
+        host.AddScore({Param(0, ModParam(kModLfo1Sync), 1.0), Param(0, ModParam(kModLfo1Rate), edge)});
+        host.SetTransport(true, 120.0, 1.2);
+        host.Process(12);
+        CHECK(std::fabs(host.processor->Bridge().Mod().LfoPhase(0) - 1.2 / kModDivisionBeats[7])
+              < 0.001);
+    }
+    // TC-R20: small jumps arrive, whether the host counts samples or not; a
+    // steady song is not told again, so its blocks do not matter.
+    {
+        for(const bool counts : {true, false}) {
+            PluginHost host({48000.0, 2048, false, kRealtime});
+            const Modulation& mod = host.processor->Bridge().Mod();
+            if(!counts)
+                host.NoSampleCount();
+            host.SetTransport(true, 120.0, 4.0);
+            host.Run(4800, 480);
+            CHECK(beat_distance(mod.SongPosition(), host.SongPosition()) < 1e-5);
+            for(const double jump : {0.005, -0.005}) {
+                host.SetTransport(true, 120.0, host.SongPosition() + jump);
+                host.Run(4800, 480);
+                CHECK(beat_distance(mod.SongPosition(), host.SongPosition()) < 1e-5);
+            }
+            // Below a millisecond only the sample count can tell.
+            host.SetTransport(true, 120.0, host.SongPosition() + 0.001); // 24 samples
+            host.Run(4800, 480);
+            const double off = beat_distance(mod.SongPosition(), host.SongPosition());
+            CHECK(counts ? off < 1e-5 : off > 0.0009 && off < 0.0011);
+        }
+        const HostScore score = ModulatedPerformance(48000.0, 48000, 21);
+        const auto render = [&score](int block) {
+            PluginHost host({48000.0, 2048, false, kRealtime}, score);
+            host.NoSampleCount();
+            host.SetTransport(true, 126.5, 3.0);
+            host.Run(48000, block);
+            return host.Stereo();
+        };
+        const std::vector<float> reference = render(64);
+        for(const int block : {1, 7, 333, 2048})
+            CHECK(render(block) == reference);
+    }
+    // TC-R23: an input off for a moment, a quantum or less, is told again.
+    {
+        PluginHost host({48000.0, 2048, false, kRealtime});
+        host.AddScore(Route(0, kModTargetBrightness, ModSource::Wheel, 0.5));
+        host.AddScore({Param(0, kParamModWheel, 0.4)});
+        host.Run(9600, 480);
+        CHECK(!host.meters.empty());
+        const double standing = host.meters.back().second;
+        for(const int samples : {12, 1, 0}) {
+            host.meters.clear();
+            const std::int64_t at = host.position + 24;
+            host.AddScore({Param(at, ModDepthParam(kModTargetBrightness), 0.5),
+                           Param(at + samples, ModDepthParam(kModTargetBrightness), 0.75)});
+            host.Run(4800, 480);
+            CHECK(!host.meters.empty() && host.meters.size() <= 3);
+            CHECK(std::fabs(host.meters.back().second - standing) < Processor::kMeterStep);
+        }
+        CHECK(host.allocations == 0);
+    }
+    // TC-R24: a mixer input set to the mixer is an input without a source, in
+    // the project as in the sound.
+    {
+        std::vector<double> self = WithModulation({}, {{kModMixASource, SourceValue(ModSource::Mix)},
+                                                       {kModMixBSource, SourceValue(ModSource::Mix)}});
+        const std::vector<double> none = WithModulation({}, {});
+        PluginHost loaded({48000.0, 2048, false, kRealtime});
+        CHECK(LoadState(*loaded.processor, MakeState(kStateVersion, self)) == kResultOk);
+        CHECK(SavedState(*loaded.processor) == MakeState(kStateVersion, none));
+        PluginHost told({48000.0, 2048, false, kRealtime});
+        const auto before = SavedState(*told.processor);
+        told.AddScore({Param(0, ModParam(kModMixASource), SourceValue(ModSource::Mix)),
+                       Param(0, ModParam(kModMixBSource), SourceValue(ModSource::Mix))});
+        told.Run(480);
+        CHECK(SavedState(*told.processor) == before);
+        IPtr<Controller> controller = owned(new Controller());
+        CHECK(controller->initialize(nullptr) == kResultOk);
+        for(const unsigned input : {kModMixASource, kModMixBSource}) {
+            CHECK(controller->setParamNormalized(ModParam(input), SourceValue(ModSource::Lfo2))
+                  == kResultOk);
+            CHECK(controller->getParamNormalized(ModParam(input)) == SourceValue(ModSource::Lfo2));
+            CHECK(controller->setParamNormalized(ModParam(input), SourceValue(ModSource::Mix))
+                  == kResultOk);
+            CHECK(controller->getParamNormalized(ModParam(input)) == 0.0);
+        }
+        // A knob may well listen to the mixer.
+        CHECK(controller->setParamNormalized(ModSourceParam(0), SourceValue(ModSource::Mix))
+              == kResultOk);
+        CHECK(controller->getParamNormalized(ModSourceParam(0)) == SourceValue(ModSource::Mix));
+        CHECK(controller->terminate() == kResultOk);
+    }
+    std::printf("modulation, review of 0.4.0: taps, numbered notes, unordered lists, note values, "
+                "small jumps, meters and the mixer's own inputs\n");
 }
 
 // --- The controller -----------------------------------------------------------
@@ -3269,6 +3481,28 @@ void TestEditorInWindow() {
         editor->SetPage(kEditorPageEngine);
         CHECK(editor->PageShown(kEditorPageEngine) && !editor->PageShown(kEditorPageModulation));
         CHECK(controller->WindowSettings().page == kEditorPageEngine && handler.edits.empty());
+        // While synchronised a rate moves one note value per step of the
+        // wheel (TC-R19). `sync` is on here.
+        CHECK(editor->KnobOf(rate)->getWheelInc() == 1.0f / static_cast<float>(kModDivisionCount));
+        CHECK(controller->setParamNormalized(sync, 0.0) == kResultOk);
+        CHECK(editor->KnobOf(rate)->getWheelInc() == 0.01f);
+        // A page that goes, by the button or by a loaded project, ends the
+        // edits that are open on it (TC-R22).
+        for(const bool by_project : {false, true}) {
+            handler.edits.clear();
+            editor->KnobOf(kParamDamping)->beginEdit();
+            if(by_project) {
+                EditorSettings other = editor->Settings();
+                other.page = kEditorPageModulation;
+                editor->ApplySettings(other);
+            } else {
+                editor->SetPage(kEditorPageModulation);
+            }
+            CHECK(handler.edits.size() == 2 && handler.edits[0].kind == 'b'
+                  && handler.edits[1].kind == 'e' && handler.edits[1].id == kParamDamping);
+            editor->SetPage(kEditorPageEngine);
+        }
+        handler.edits.clear();
         const ParamID back[] = {sync, ModParam(kModMixMode), ModParam(kModMixASource),
                                 ModParam(kModLfo2Shape)};
         for(const ParamID id : back)
@@ -3463,6 +3697,7 @@ int main() {
     TestModulationSound();
     TestModulationTargets();
     TestModulationPerformance();
+    TestModulationReview();
     TestController();
     TestTuneRounding();
     TestViewLayout();

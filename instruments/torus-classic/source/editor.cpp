@@ -440,6 +440,7 @@ void Editor::BuildModulationPage() {
                                 value_font, kText, kCenterText);
         AddView(page, value);
         mod_knobs_.push_back({id, knob, value});
+        SetRateStep(mod_knobs_.back());
         const ParamValue normalized = controller ? controller->getParamNormalized(id) : 0.0;
         knob->setValue(static_cast<float>(normalized));
         ShowValue(mod_knobs_.back(), normalized);
@@ -537,13 +538,31 @@ bool Editor::PageShown(int page) const {
     return true;
 }
 
+void Editor::EndGestures() {
+    for(const Knob& knob : knobs_)
+        while(knob.knob && knob.knob->isEditing())
+            knob.knob->endEdit();
+    for(const Knob& knob : mod_knobs_)
+        while(knob.knob && knob.knob->isEditing())
+            knob.knob->endEdit();
+    for(const Ring& ring : rings_)
+        if(ring.view)
+            ring.view->LetGo();
+}
+
+void Editor::SetRateStep(const Knob& knob) {
+    if(!knob.knob || !controller || !IsModParam(knob.id) || !ModIsRate(ModSettingOf(knob.id)))
+        return;
+    const ParamID sync = ModParam(SyncOfRate(ModSettingOf(knob.id)));
+    knob.knob->setWheelInc(IsOn(controller->getParamNormalized(sync))
+                               ? 1.0f / static_cast<float>(kModDivisionCount)
+                               : 0.01f);
+}
+
 void Editor::SetPage(int page) {
     if(page < 0 || page >= kEditorPageCount || page == settings_.page)
         return;
-    // A knob or ring of the page that goes is let go first.
-    for(const Ring& ring : rings_)
-        if(ring.view)
-            ring.view->EndDrag();
+    EndGestures();
     settings_.page = page;
     ShowPage();
     UserChanged();
@@ -768,6 +787,8 @@ void Editor::ApplySettings(const EditorSettings& settings) {
     if(zoom == settings_.zoom && settings.keyboard == settings_.keyboard
        && transpose == settings_.transpose && page == settings_.page)
         return;
+    if(page != settings_.page)
+        EndGestures();
     settings_.zoom = zoom;
     settings_.keyboard = settings.keyboard;
     settings_.transpose = transpose;
@@ -799,17 +820,8 @@ void PLUGIN_API Editor::close() {
     // to go without a mouse-up; finish the edit here, once, while the frame
     // can still pass it on. The same for a screen key still held: the host
     // gets its note-off.
-    if(frame) {
-        for(const Knob& knob : knobs_)
-            while(knob.knob && knob.knob->isEditing())
-                knob.knob->endEdit();
-        for(const Knob& knob : mod_knobs_)
-            while(knob.knob && knob.knob->isEditing())
-                knob.knob->endEdit();
-        for(const Ring& ring : rings_)
-            if(ring.view)
-                ring.view->EndDrag();
-    }
+    if(frame)
+        EndGestures();
     if(keyboard_view_)
         keyboard_view_->ReleaseHeld();
     ForgetViews();
@@ -970,8 +982,10 @@ void Editor::ParameterChanged(ParamID id, ParamValue normalized) {
         // A rate reads as a frequency or as a note value accordingly.
         for(Knob& knob : mod_knobs_)
             if(IsModParam(knob.id) && ModParam(SyncOfRate(ModSettingOf(knob.id))) == id
-               && knob.knob && controller)
+               && knob.knob && controller) {
                 ShowValue(knob, controller->getParamNormalized(knob.id));
+                SetRateStep(knob);
+            }
         return;
     }
     if(Knob* knob = FindKnob(id)) {
