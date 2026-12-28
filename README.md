@@ -17,7 +17,7 @@ prove and records what was learned.
 | [Mendelejew](instruments/elements/) | Instrument | 0.2.3: up to 16 voices, octave keys, resize grip, Damping as in Kekulé, true 48 kHz Elements DSP; builds, validated and tested automatically; released by Codex; not tried in a DAW yet. An earlier build played in Studio One |
 | [Kekulé](instruments/torus-classic/) | Instrument | 0.4.2: modulation (two LFOs, envelope, sample & hold, mixer; five knobs with a modulation ring each), with the fixes for Codex's reviews of 0.4.0 and 0.4.1; builds, validated and tested automatically; released by Codex, not tried in a DAW yet. 0.3.1 (4, 8 or 16 voices, octave keys, no Plug-in Nap) was released by Codex; 0.1.0 loads and plays in Studio One |
 | [Messier](instruments/messier/) | Instrument | 1.0.0-beta.2: granular looper and phase vocoder on a WAV file, bit-exact against the firmware core; round window with galaxies or the waveform, nine looks, one-octave keyboard; builds, validated and tested automatically; released as a GitHub pre-release; played in Studio One |
-| [Herschel](instruments/herschel/) (working title) | Synth editor | 0.1.0: editor for the Behringer UB-Xa D, read only: reads and shows patches, `.syx` files, audio pass-through; builds, validated and tested automatically; not yet connected to a synth, not tried in a DAW |
+| [XaEdit](instruments/xa-edit/) (working title) | Synth editor | 0.1.0: editor for the Behringer UB-Xa D, read only: reads and shows patches, `.syx` files, audio pass-through; builds, validated and tested automatically; not yet connected to a synth, not tried in a DAW |
 
 ## Layout
 
@@ -28,7 +28,7 @@ prove and records what was learned.
 | [`common/`](common/) | Code shared by several plug-ins. Empty so far |
 | [`docs/`](docs/) | [Planning and decisions](docs/PLANUNG.md) and [GUI standard template](docs/GUI_STANDARD_TEMPLATE.md) (German) |
 | `external/vst3sdk` | Steinberg VST3 SDK 3.8.0 as a Git submodule |
-| `external/taureon-midi-engine` | TAUREON MIDI Engine 0.5.0 as a Git submodule, only for Herschel |
+| `external/taureon-midi-engine` | TAUREON MIDI Engine 0.5.0 as a Git submodule, only for XaEdit |
 | `scripts/` | Helper scripts |
 
 One directory per plug-in, named in lower-case kebab case. A plug-in is either
@@ -51,7 +51,7 @@ git submodule update --init external/vst3sdk
 git -C external/vst3sdk submodule update --init --depth 1 base cmake pluginterfaces public.sdk vstgui4
 ```
 
-Herschel also needs the TAUREON MIDI Engine. Without it the other plug-ins still build:
+XaEdit also needs the TAUREON MIDI Engine. Without it the other plug-ins still build:
 
 ```bash
 git submodule update --init external/taureon-midi-engine

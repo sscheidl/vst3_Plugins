@@ -82,17 +82,17 @@ add_subdirectory(instruments/torus-classic)
 add_subdirectory(instruments/elements)
 add_subdirectory(instruments/messier)
 
-# Herschel talks to a synth through the owner's TAUREON MIDI Engine, a repository of its
+# XaEdit talks to a synth through the owner's TAUREON MIDI Engine, a repository of its
 # own (git submodule, pinned). Without it, everything else still builds.
 set(TAUREON_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/external/taureon-midi-engine" CACHE PATH
     "Path to a checkout of TAUREON-Synth-Tool-V4 at the pinned revision")
 if(EXISTS "${TAUREON_ENGINE_ROOT}/include/taureon/transports/IMidiTransport.hpp")
     add_subdirectory("${TAUREON_ENGINE_ROOT}" "${CMAKE_BINARY_DIR}/taureon-midi-engine"
         EXCLUDE_FROM_ALL SYSTEM)
-    add_subdirectory(instruments/herschel)
+    add_subdirectory(instruments/xa-edit)
 else()
     message(WARNING
-        "Herschel is left out: the TAUREON MIDI Engine is missing. Run:\n"
+        "XaEdit is left out: the TAUREON MIDI Engine is missing. Run:\n"
         "  git submodule update --init external/taureon-midi-engine")
 endif()
 
