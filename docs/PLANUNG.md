@@ -346,6 +346,27 @@ getaggt.
 Die regulär installierte `Messier.vst3` ist Beta 1. Der in Studio One erprobte
 Beta-2-Build ist als `Messier2.vst3` mit eigenen VST3-Klassen-IDs installiert.
 
+### Herschel (Arbeitstitel, Projekt herschel)
+
+Eigener Editor für den Behringer UB-Xa D. Begonnen am 2026-12-28. Reihenfolge:
+1 Protokollkern, 2 lesendes Plug-in, 3 Live-Bedienung, Automation und Split/Double,
+4 Speichern mit Backup und Rücklesen, zuerst nur auf einen leeren Platz, 5 bessere
+Oberfläche und Bibliothek. Version 0.1.0 umfasst 1 und 2.
+
+| Thema | Entscheidung | Grund | Stand |
+| --- | --- | --- | --- |
+| Name | „Herschel“ als Arbeitstitel | „UB-Xa“ ist eine fremde Marke | Änderbar, die VST3-IDs bleiben |
+| MIDI-Engine | TAUREON MIDI Engine 0.5.0, Submodul auf `d96d252`, WinMM | Eigener, getesteter Code; Zenith und der D-50-Editor nutzen dieselbe Revision | Mit echtem Port nicht gemessen |
+| Fehlt das Submodul | Herschel wird mit einer Warnung ausgelassen | Die anderen Plug-ins bauen weiter wie bisher | Umgesetzt |
+| Protokoll | Nur Fakten, die mehrere Quellen stützen. Widersprüche stehen in [PROTOCOL.md](../instruments/herschel/docs/PROTOCOL.md) | Der offizielle Leitfaden enthält Fehler | An alten und öffentlichen Dumps geprüft, nicht am UB-Xa D |
+| Nur lesen | Eine einzige Sendefunktion lässt nur Anfragen und Bestätigungen durch | Version 0.1.0 darf am Synth nichts ändern | Getestet |
+| Empfangsbestätigung | Erster Versuch ohne, zweiter und dritter mit ACK | Ein UB-Xa sendete im Mitschnitt auch ohne | Am UB-Xa D offen |
+| Audio | Optionaler Host-Eingang und, ab Werk aus, Aufnahme von einem Windows-Gerät (Shared WASAPI, Stereo, gleiche Abtastrate, ohne Umrechnung) | Idee „Audio Return“ aus dem Summit Zenith Editor, klein gehalten | Nur ohne Gerät getestet |
+| Verzeichnis | `instruments/`, Kategorie `Instrument\|External` | Bedient ein Instrument und gibt dessen Klang aus | Umgesetzt |
+
+Der erste Test am Gerät steht in der
+[Testanleitung](../instruments/herschel/docs/TESTANLEITUNG.md).
+
 ## Stand des Fahrplans
 
 | Schritt | Inhalt | Stand |

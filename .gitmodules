@@ -1,3 +1,6 @@
 [submodule "external/vst3sdk"]
 	path = external/vst3sdk
 	url = https://github.com/steinbergmedia/vst3sdk.git
+[submodule "external/taureon-midi-engine"]
+	path = external/taureon-midi-engine
+	url = https://github.com/sscheidl/TAUREON-Synth-Tool-V4.git
